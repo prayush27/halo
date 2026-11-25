@@ -105,6 +105,7 @@ final class OverlayController {
         hideGeneration += 1
         layout()
         panel.orderFrontRegardless()
+        if let v = panel.contentView { FrameProbe.shared.attach(to: v) }
         // Grow out of the notch on the next frame so the collapsed state renders first.
         DispatchQueue.main.async { [state] in
             withAnimation(.spring(response: 0.52, dampingFraction: 0.76)) { state.expanded = true }

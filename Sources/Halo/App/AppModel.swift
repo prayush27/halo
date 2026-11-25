@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 import Combine
 import HaloCore
 
@@ -36,11 +37,24 @@ final class AppModel: ObservableObject {
     let store = Store()
     private(set) var speech: SpeechEngine = SpeechEngineFactory.make()
     private var scriptTracker: ScriptTracker?
+    /// Points mode runs its (NaturalLanguage / embedding) matching on a serial background queue so it never
+    /// costs a display frame; results come back to the main thread in order.
     private var pointsTracker: PointsTracker?
+    private let pointsQueue = DispatchQueue(label: "halo.points-tracker", qos: .userInitiated)
+    private var pointsOpSeq = 0
+    private var pointsAppliedSeq = 0
+    private var lastLevelPublish: CFTimeInterval = 0
+    private var lastLevelAt: CFTimeInterval = 0
     private var startDate: Date?
     private var lastVoiceAt: Date = .distantPast
     private var ticker: Timer?
     private var autoScrollCarry: Double = 0
+    /// `--demo` (script mode): realistic bursty recognizer stand-in instead of the microphone.
+    private var simulator: SpeechSimulator?
+    static let simulatedDemo: Bool = {
+        let a = CommandLine.arguments
+        return a.contains("--demo") && !a.contains("--demo-steady")
+    }()
 
     private init() {
         let s = Store()
@@ -82,51 +96,66 @@ final class AppModel: ObservableObject {
     // MARK: Session control
 
     func start(_ doc: ScriptDocument? = nil) {
-        guard let doc = doc ?? selectedDocument else { return }
+        guard var doc = doc ?? selectedDocument else { return }
+        if Self.simulatedDemo, CommandLine.arguments.contains("--demo-long"), doc.mode == .script {
+            doc = ScriptDocument(title: doc.title, body: Array(repeating: doc.body, count: 40).joined(separator: "\n\n"), mode: .script)
+        }
         if isLive { stop() }
         liveDocument = doc
-        switch doc.mode {
-        case .script:
-            let t = ScriptTracker(script: doc.body)
-            scriptTracker = t
-            words = t.words
-            position = 0
-            pointsTracker = nil
-            pointStates = []
-        case .points:
-            let p = PointsTracker(points: doc.points)
-            pointsTracker = p
-            pointStates = p.states
-            scriptTracker = nil
-            words = []
-            position = 0
-        }
+        install(doc)
         isPaused = false
         isLive = true
         startDate = Date()
         elapsed = 0
         startTicker()
         OverlayController.shared.show()
+        if Self.simulatedDemo, doc.mode == .script { startSimulator(); return }
         if settings.followMode != .manual { startListening() }
     }
 
+    /// Set up trackers for a live document.
+    private func install(_ doc: ScriptDocument) {
+        switch doc.mode {
+        case .script:
+            let t = ScriptTracker(script: doc.body)
+            scriptTracker = t
+            words = t.words
+            commitFollow(manual: true)
+            position = 0
+            pointsTracker = nil
+            pointStates = []
+        case .points:
+            let p = PointsTracker(points: doc.points)
+            pointsTracker = p
+            pointsOpSeq += 1; pointsAppliedSeq = pointsOpSeq
+            pointStates = p.states
+            scriptTracker = nil
+            words = []
+            position = 0
+        }
+    }
+
     func stop() {
+        simulator?.stop(); simulator = nil
         speech.stop()
         ticker?.invalidate(); ticker = nil
+        if let startDate, !isPaused { elapsed = Date().timeIntervalSince(startDate) }
         isLive = false
         isSpeaking = false
         OverlayController.shared.hide()
+        FrameProbe.shared.flush()
     }
 
     func togglePause() {
         isPaused.toggle()
+        if simulator != nil { return }
         if isPaused { speech.stop() } else if settings.followMode != .manual { startListening() }
     }
 
     /// Restart the current live document from the top.
     func restart() {
-        scriptTracker?.reset(); position = 0
-        pointsTracker?.reset(); pointStates = pointsTracker?.states ?? []
+        if let t = scriptTracker { t.reset(); commitFollow(manual: true); position = 0 }
+        if pointsTracker != nil { pointsSync { $0.reset() } }
         startDate = Date(); elapsed = 0
     }
 
@@ -139,40 +168,88 @@ final class AppModel: ObservableObject {
             let s = words[cur].sentence + delta
             let target = words.firstIndex { $0.sentence >= s } ?? words.count
             t.moveTo(delta < 0 && s < 0 ? 0 : target)
+            commitFollow(manual: true)
             position = t.position
-        } else if let p = pointsTracker {
-            let cur = p.states.firstIndex { $0.status == .current } ?? p.states.count
-            if delta > 0, cur < p.states.count { p.markCovered(cur) }
-            else if delta < 0 { p.focus(max(0, cur - 1)) }
-            pointStates = p.states
+        } else if pointsTracker != nil {
+            pointsSync { p in
+                let cur = p.states.firstIndex { $0.status == .current } ?? p.states.count
+                if delta > 0, cur < p.states.count { p.markCovered(cur) }
+                else if delta < 0 { p.focus(max(0, cur - 1)) }
+            }
         }
     }
 
     func jump(toWord index: Int) {
-        scriptTracker?.moveTo(index)
-        position = scriptTracker?.position ?? position
+        guard let t = scriptTracker else { return }
+        t.moveTo(index)
+        commitFollow(manual: true)
+        position = t.position
     }
 
-    func markPoint(_ id: Int) { pointsTracker?.markCovered(id); pointStates = pointsTracker?.states ?? [] }
-    func focusPoint(_ id: Int) { pointsTracker?.focus(id); pointStates = pointsTracker?.states ?? [] }
+    func markPoint(_ id: Int) { pointsSync { $0.markCovered(id) } }
+    func focusPoint(_ id: Int) { pointsSync { $0.focus(id) } }
 
     /// Replace the live content (used by slide sync to swap in the current slide's notes).
     func loadLive(body: String, title: String, mode: PromptMode) {
         let doc = ScriptDocument(title: title, body: body, mode: mode)
         let wasListening = speech.isRunning
         liveDocument = doc
-        switch mode {
-        case .script:
-            let t = ScriptTracker(script: body); scriptTracker = t; words = t.words; position = 0
-            pointsTracker = nil; pointStates = []
-        case .points:
-            let p = PointsTracker(points: doc.points); pointsTracker = p; pointStates = p.states
-            scriptTracker = nil; words = []; position = 0
-        }
+        install(doc)
         if !isLive {
             isLive = true; startDate = Date(); startTicker(); OverlayController.shared.show()
             if settings.followMode != .manual, !wasListening { startListening() }
         }
+    }
+
+    // MARK: Follow signal (read by the prompter every frame, outside SwiftUI)
+
+    /// Publish what produced the tracker's current position. Call before assigning `position`, so the
+    /// prompter sees the matching hints when SwiftUI hands it the new position.
+    private func commitFollow(manual: Bool) {
+        guard let t = scriptTracker else { return }
+        LiveFollowSignal.shared.commit(event: manual ? .none : t.lastEvent, manual: manual,
+                                       lookahead: t.lookahead, sentenceEnd: t.currentSentenceRange.upperBound)
+    }
+
+    // MARK: Points (off the main thread)
+
+    /// Run a mutation on the points tracker synchronously (user actions) and publish the result.
+    private func pointsSync(_ body: (PointsTracker) -> Void) {
+        guard let p = pointsTracker else { return }
+        pointsOpSeq += 1
+        let seq = pointsOpSeq
+        let states = pointsQueue.sync { () -> [PointState] in body(p); return p.states }
+        applyPoints(states, seq: seq)
+    }
+
+    private func pointsIngest(_ update: TranscriptUpdate) {
+        guard let p = pointsTracker else { return }
+        pointsOpSeq += 1
+        let seq = pointsOpSeq
+        let box = UncheckedBox(p)
+        pointsQueue.async { [weak self] in
+            let states = FrameProbe.enabled ? Self.timed { box.value.ingest(update) } : box.value.ingest(update)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.pointsTracker === box.value else { return }
+                    self.applyPoints(states, seq: seq)
+                }
+            }
+        }
+    }
+
+    private func applyPoints(_ states: [PointState], seq: Int) {
+        guard seq > pointsAppliedSeq else { return }   // a newer result already landed
+        pointsAppliedSeq = seq
+        if states != pointStates { pointStates = states }
+    }
+
+    nonisolated private static func timed<R>(_ body: () -> R) -> R {
+        let a = CACurrentMediaTime()
+        let r = body()
+        let d = (CACurrentMediaTime() - a) * 1000
+        if d > 4 { FileHandle.standardError.write("[frame-stats] points ingest \(String(format: "%.1f", d)) ms (off-main)\n".data(using: .utf8)!) }
+        return r
     }
 
     // MARK: Speech
@@ -189,38 +266,80 @@ final class AppModel: ObservableObject {
     }
 
     func handle(_ update: TranscriptUpdate) {
+        // In the simulated demo the steady DemoDriver feed is replaced by the realistic simulator.
+        guard simulator == nil else { return }
+        ingest(update)
+    }
+
+    private func startSimulator() {
+        let seed = CommandLine.arguments.first { $0.hasPrefix("--demo-seed=") }.flatMap { UInt64($0.dropFirst(12)) } ?? 7
+        let sim = SpeechSimulator(words: words, seed: seed,
+                                  feed: { [weak self] u in self?.ingest(u) },
+                                  level: { [weak self] l in self?.handleLevel(l) },
+                                  isPaused: { [weak self] in self?.isPaused ?? true })
+        simulator = sim
+        sim.start()
+    }
+
+    private func ingest(_ update: TranscriptUpdate) {
         guard isLive, !isPaused else { return }
         lastVoiceAt = Date()
+        // Engines without a level meter: a transcript is the only evidence of voice.
+        if CACurrentMediaTime() - lastLevelAt > 1 { LiveFollowSignal.shared.heardVoice() }
         transcriptObservers.forEach { $0(update) }
         guard settings.followMode == .voice else { return }
-        if let t = scriptTracker { position = t.ingest(update) }
-        if let p = pointsTracker { pointStates = p.ingest(update) }
+        if let t = scriptTracker {
+            let p = FrameProbe.shared.measure("tracker.ingest") { t.ingest(update) }
+            if p != position { commitFollow(manual: false); position = p }
+        }
+        if pointsTracker != nil { pointsIngest(update) }
     }
 
     private func handleLevel(_ level: Float) {
-        inputLevel = level
-        if level > 0.06 { lastVoiceAt = Date() }
+        let now = CACurrentMediaTime()
+        lastLevelAt = now
+        if level > PrompterTuning.voiceLevel { lastVoiceAt = Date(); LiveFollowSignal.shared.heardVoice() }
+        // The meter only needs ~30 Hz; publishing every audio buffer re-renders every observer of the model.
+        if now - lastLevelPublish > 1.0 / 30 || (level == 0 && inputLevel != 0) {
+            lastLevelPublish = now
+            if abs(level - inputLevel) > 0.01 || level == 0 { inputLevel = level }
+        }
     }
 
     private func startTicker() {
         ticker?.invalidate()
-        ticker = Timer.scheduledTimer(withTimeInterval: 1.0 / 20.0, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 1.0 / 20.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
+        RunLoop.main.add(t, forMode: .common)
+        ticker = t
     }
 
     private func tick() {
         guard isLive else { return }
-        if let startDate, !isPaused { elapsed = Date().timeIntervalSince(startDate) }
+        // The timer shows whole seconds: publish only when the second changes.
+        if let startDate, !isPaused {
+            let e = Date().timeIntervalSince(startDate)
+            if Int(e) != Int(elapsed) { elapsed = e }
+        }
         let speaking = Date().timeIntervalSince(lastVoiceAt) < settings.silenceHold
-        if speaking != isSpeaking { isSpeaking = speaking }
-        // Steady scroll: advance at WPM only while the speaker is talking.
+        if speaking != isSpeaking { isSpeaking = speaking; FrameProbe.shared.speaking = speaking }
+        // Steady scroll: advance at WPM only while the speaker is talking (the prompter glides between steps).
         if settings.followMode == .autoScroll, !isPaused, speaking, let t = scriptTracker, !t.isFinished {
             autoScrollCarry += settings.autoScrollWPM / 60.0 / 20.0
             if autoScrollCarry >= 1 {
                 let n = Int(autoScrollCarry); autoScrollCarry -= Double(n)
-                t.moveTo(t.position + n); position = t.position
+                t.moveTo(t.position + n)
+                LiveFollowSignal.shared.commit(event: .advanced(from: position, to: t.position), manual: false,
+                                               lookahead: t.lookahead, sentenceEnd: t.currentSentenceRange.upperBound)
+                position = t.position
             }
         }
     }
+}
+
+/// Hands a non-Sendable reference to the points queue (it is only ever touched there or under `sync`).
+private final class UncheckedBox<V: AnyObject>: @unchecked Sendable {
+    let value: V
+    init(_ v: V) { value = v }
 }
