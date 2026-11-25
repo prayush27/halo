@@ -2,8 +2,7 @@ import AppKit
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var statusItem: NSStatusItem?
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var editorWindow: NSWindow?
     private var settingsWindow: NSWindow?
 
@@ -16,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         HaloIntegrations.register() // [Integrations] hotkeys, CLI flags (--self-test, --integration-checks, --import)
         Integrations.didLaunch()
         HaloLaunch.didFinishLaunching()
+        EditorSnapshots.runIfRequested() // [Editor] --snapshot-editor=DIR renders the script desk in light/dark states
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -29,17 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Windows
 
     @objc func showEditor() {
-        if editorWindow == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
-                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                             backing: .buffered, defer: false)
-            w.title = "Halo"
-            w.isReleasedWhenClosed = false
-            w.contentView = NSHostingView(rootView: EditorView().environmentObject(AppModel.shared))
-            w.center()
-            w.setFrameAutosaveName("HaloEditor")
-            editorWindow = w
-        }
+        if editorWindow == nil { editorWindow = MainWindow.make() }
         NSApp.activate()
         editorWindow?.makeKeyAndOrderFront(nil)
     }
@@ -60,25 +50,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func toggleLive() {
         let m = AppModel.shared
-        m.isLive ? m.stop() : m.start()
+        m.isLive ? m.stop() : m.goLiveWithSelection()
+    }
+
+    /// ⌘↩: go live with the selected script, or "from the top" while live.
+    @objc func goLiveOrRestart() {
+        let m = AppModel.shared
+        m.isLive ? m.restart() : m.goLiveWithSelection()
+    }
+
+    @objc func cut() { AppModel.shared.stop() }
+
+    @objc func newScript() {
+        showEditor()
+        AppModel.shared.newDocument(title: "")
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        let m = AppModel.shared
+        switch item.action {
+        case #selector(goLiveOrRestart):
+            item.title = m.isLive ? "From the top" : "Go live"
+            return m.isLive || (m.selectedDocument.map { !ScriptStats($0, wpm: m.deskWPM).isEmpty } ?? false)
+        case #selector(cut): return m.isLive
+        default: return true
+        }
     }
 
     // MARK: Menus
 
     private func setUpMenuBar() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = HaloBrand.menuBarImage()
-        let menu = NSMenu()
-        menu.addItem(withTitle: "Start / Stop Prompter", action: #selector(toggleLive), keyEquivalent: "")
-        menu.addItem(withTitle: "Open Scripts…", action: #selector(showEditor), keyEquivalent: "")
-        menu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
-        menu.addItem(.separator())
-        IntegrationMenu.shared.addItems(to: menu) // [Integrations] slide sync, import, self-test, shortcuts
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit Halo", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        for i in menu.items where i.action != #selector(NSApplication.terminate(_:)) && i.target == nil && i.action != nil { i.target = self }
-        item.menu = menu
-        statusItem = item
+        StatusMenuController.shared.install()
     }
 
     private func setUpMainMenu() {
@@ -103,7 +105,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(.separator())
+        let findItem = NSMenuItem(title: "Find", action: nil, keyEquivalent: "")
+        let find = NSMenu(title: "Find")
+        for (title, key, mods, action) in [("Find…", "f", NSEvent.ModifierFlags.command, NSTextFinder.Action.showFindInterface),
+                                           ("Find and Replace…", "f", [.command, .option], .showReplaceInterface),
+                                           ("Find Next", "g", .command, .nextMatch),
+                                           ("Find Previous", "g", [.command, .shift], .previousMatch),
+                                           ("Use Selection for Find", "e", .command, .setSearchString)] {
+            let i = find.addItem(withTitle: title, action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: key)
+            i.keyEquivalentModifierMask = mods
+            i.tag = action.rawValue
+        }
+        findItem.submenu = find
+        edit.addItem(findItem)
         editItem.submenu = edit
+
+        // Show: the transport, with the same keys the console bar advertises.
+        let showItem = NSMenuItem(); main.addItem(showItem)
+        let show = NSMenu(title: "Show")
+        let go = show.addItem(withTitle: "Go live", action: #selector(goLiveOrRestart), keyEquivalent: "\r")
+        go.target = self
+        let cut = show.addItem(withTitle: "Cut", action: #selector(cut), keyEquivalent: ".")
+        cut.target = self
+        show.addItem(.separator())
+        let desk = show.addItem(withTitle: "Scripts", action: #selector(showEditor), keyEquivalent: "0")
+        desk.target = self
+        show.autoenablesItems = true
+        showItem.submenu = show
 
         let windowItem = NSMenuItem(); main.addItem(windowItem)
         let win = NSMenu(title: "Window")
