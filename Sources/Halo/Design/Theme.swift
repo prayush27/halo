@@ -1,70 +1,83 @@
 import AppKit
 import SwiftUI
 
-// Halo design system: "Studio Manuscript".
-// The page is paper, the chrome is a console, and colour only ever means something:
-//   cue gold  = where you are (the current word, the active script, the caret)
-//   tally red = you are live (nothing else is ever red)
-//   mint/amber = a talking point covered / skipped
-// Everything else is warm ink on warm paper (light) or warm ink on near-black (dark).
-// See docs/design/DESIGN.md for the reasoning and the screen specs.
+// Halo design system v2: "Eyeline".
+//
+// Everything in Halo comes from one place: the camera at the top of your screen. The notch is black glass,
+// and the only light in the app is the halo — a warm gold that means "your eyes go here" (the word you're
+// reading, the script you left off in, the moment you're live). The rest is quiet, neutral, native macOS 26:
+// system type (SF Pro, New York), true greys, Liquid Glass only on floating controls.
+// See docs/design/DESIGN-v2.md. v1 ("Studio Manuscript") names are kept so existing screens still compile;
+// they now resolve to v2 values.
 
 // MARK: - Colour
 
-/// Colour tokens. Each resolves for light or dark appearance at draw time (no asset catalog needed).
+/// Colour tokens. Each resolves for light or dark appearance at draw time.
 enum HaloColor {
-    // Surfaces, back to front.
+    // Surfaces, back to front. True neutral greys (no warm paper, no beige).
     /// Window background behind everything.
-    static let canvas = dynamic(light: 0xF4F2ED, dark: 0x0F0E0C)
-    /// The console: sidebar, transport bar, title strip. A step darker than canvas in both modes.
-    static let chrome = dynamic(light: 0xEAE7E0, dark: 0x0A0908)
-    /// The manuscript page you write on.
-    static let page = dynamic(light: 0xFCFBF8, dark: 0x171613)
-    /// Raised controls: segmented thumb, keycaps, secondary buttons, popovers.
-    static let raised = dynamic(light: 0xFFFFFF, dark: 0x24221E)
-    /// Recessed areas: segmented track, text fields, meter wells.
-    static let well = dynamic(light: 0xE4E0D7, dark: 0x070706)
+    static let canvas = dynamic(light: 0xF5F5F7, dark: 0x161618)
+    /// Sidebar / secondary column when it isn't glass. A hair darker than canvas.
+    static let chrome = dynamic(light: 0xEDEDF0, dark: 0x111113)
+    /// The script page you write on.
+    static let page = dynamic(light: 0xFFFFFF, dark: 0x1E1E21)
+    /// Raised controls: segmented thumb, popovers, cards.
+    static let raised = dynamic(light: 0xFFFFFF, dark: 0x2C2C30)
+    /// Recessed areas: segmented track, fields, meter tracks.
+    static let well = dynamic(light: 0x000000, lightAlpha: 0.055, dark: 0xFFFFFF, darkAlpha: 0.07)
 
     // Ink.
-    static let ink = dynamic(light: 0x1A1814, dark: 0xEFEBE3)
-    static let inkSecondary = dynamic(light: 0x5E5950, dark: 0xA29C91)
-    static let inkTertiary = dynamic(light: 0x8E887D, dark: 0x6D685F)
+    static let ink = dynamic(light: 0x1D1D1F, dark: 0xF5F5F7)
+    static let inkSecondary = dynamic(light: 0x6E6E73, dark: 0xA1A1A8)
+    static let inkTertiary = dynamic(light: 0xA1A1A6, dark: 0x6C6C72)
     /// Text drawn on top of an ink-filled control (inverted).
-    static let inkInverse = dynamic(light: 0xFCFBF8, dark: 0x12110F)
+    static let inkInverse = dynamic(light: 0xFFFFFF, dark: 0x111113)
 
-    // Lines.
-    static let hairline = dynamic(light: 0x1A1814, lightAlpha: 0.10, dark: 0xFFFFFF, darkAlpha: 0.075)
-    static let hairlineStrong = dynamic(light: 0x1A1814, lightAlpha: 0.18, dark: 0xFFFFFF, darkAlpha: 0.14)
-    /// 1px top highlight on raised/machined surfaces.
-    static let bevel = dynamic(light: 0xFFFFFF, lightAlpha: 0.9, dark: 0xFFFFFF, darkAlpha: 0.07)
+    // Lines. Felt, not seen.
+    static let hairline = dynamic(light: 0x000000, lightAlpha: 0.08, dark: 0xFFFFFF, darkAlpha: 0.08)
+    static let hairlineStrong = dynamic(light: 0x000000, lightAlpha: 0.14, dark: 0xFFFFFF, darkAlpha: 0.14)
+    /// Top-edge highlight on dark glass (the notch, the Go live button).
+    static let bevel = dynamic(light: 0xFFFFFF, lightAlpha: 0.9, dark: 0xFFFFFF, darkAlpha: 0.10)
 
-    // Meaning.
-    /// Cue gold as a fill (current-word highlight, cue mark, meter). Same gold as the prompter's current word.
-    static let cue = dynamic(light: 0xF5B83D, dark: 0xFFCC6B)
-    /// Cue gold for text/strokes on the page (darkened in light mode for contrast).
-    static let cueInk = dynamic(light: 0x8F5C00, dark: 0xFFCC6B)
-    /// Faint cue wash: selected rundown row, text selection.
-    static let cueWash = dynamic(light: 0xF5B83D, lightAlpha: 0.18, dark: 0xFFCC6B, darkAlpha: 0.12)
-    /// Text on a cue-gold fill.
-    static let onCue = dynamic(light: 0x1C1405, dark: 0x1C1405)
-    /// Tally red: live / on air. Reserved. Never decorative, never for errors.
-    static let tally = dynamic(light: 0xE0321C, dark: 0xFF4632)
-    static let tallyGlow = dynamic(light: 0xFF5A3C, dark: 0xFF5A3C)
-    /// Unlit tally lamp glass.
-    static let tallyOff = dynamic(light: 0x5A231B, dark: 0x4D1C15)
+    // The notch. Black in both appearances: it is hardware.
+    static let notch = Color.black
+    static let notchInk = Color.white
+    static let notchInkSecondary = Color.white.opacity(0.55)
+    /// Edge on the notch in dark mode so black still separates from a near-black window.
+    static let notchEdge = dynamic(light: 0x000000, lightAlpha: 0, dark: 0xFFFFFF, darkAlpha: 0.13)
+
+    // The halo: the only light in the app.
+    /// Halo gold as a fill: the reading word, the live ring, the "you left off here" mark.
+    static let halo = dynamic(light: 0xFFB929, dark: 0xFFC94D)
+    /// Halo gold for text/strokes on a light page (darkened for contrast in light mode).
+    static let haloInk = dynamic(light: 0x9A6400, dark: 0xFFCC66)
+    /// Faint halo wash: selected script, text selection, "you left off here" highlight.
+    static let haloWash = dynamic(light: 0xFFB929, lightAlpha: 0.15, dark: 0xFFC94D, darkAlpha: 0.16)
+    /// The glow around lit things.
+    static let haloGlow = Color(red: 1.0, green: 0.78, blue: 0.33)
+
+    // State.
     /// A covered talking point.
-    static let covered = dynamic(light: 0x1E8650, dark: 0x73E09E)
+    static let covered = dynamic(light: 0x23883F, dark: 0x5FD37E)
     /// A skipped talking point / pace warning.
-    static let skipped = dynamic(light: 0xB0630A, dark: 0xFF9E33)
-    /// Destructive actions (delete). Deliberately not tally red.
-    static let danger = dynamic(light: 0x9E2A1E, dark: 0xF08A7E)
+    static let skipped = dynamic(light: 0xB86A00, dark: 0xFFA23A)
+    /// Destructive actions (delete, stop). System red.
+    static let danger = dynamic(light: 0xD70015, dark: 0xFF453A)
 
-    // The console key (Go live). Dark in both modes: one piece of hardware on the paper.
-    static let keyTop = dynamic(light: 0x2A2723, dark: 0x3A3631)
-    static let keyBottom = dynamic(light: 0x1B1916, dark: 0x2A2723)
-    static let keyInk = dynamic(light: 0xF2EEE6, dark: 0xF2EEE6)
-    static let liveKeyTop = dynamic(light: 0x3D1410, dark: 0x3A1310)
-    static let liveKeyBottom = dynamic(light: 0x260B08, dark: 0x240B08)
+    // MARK: v1 names (compatibility). New code should use the v2 names above.
+    static let cue = halo
+    static let cueInk = haloInk
+    static let cueWash = haloWash
+    static let onCue = dynamic(light: 0x1D1400, dark: 0x1D1400)
+    /// v2: "live" is the halo lit, not a red tally lamp.
+    static let tally = halo
+    static let tallyGlow = haloGlow
+    static let tallyOff = dynamic(light: 0x000000, lightAlpha: 0.18, dark: 0xFFFFFF, darkAlpha: 0.22)
+    static let keyTop = Color(white: 0.10)
+    static let keyBottom = Color.black
+    static let keyInk = Color.white
+    static let liveKeyTop = Color(white: 0.10)
+    static let liveKeyBottom = Color.black
 
     /// Builds a dynamic colour from 0xRRGGBB values.
     static func dynamic(light: UInt32, lightAlpha: CGFloat = 1, dark: UInt32, darkAlpha: CGFloat = 1) -> Color {
@@ -77,6 +90,9 @@ enum HaloColor {
             appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? d : l
         }
     }
+
+    /// Window background for AppKit (`NSWindow.backgroundColor`).
+    static let canvasNS = dynamicNS(light: 0xF5F5F7, dark: 0x161618)
 }
 
 extension NSColor {
@@ -98,52 +114,61 @@ enum HaloSpace {
     static let xl: CGFloat = 24
     static let xxl: CGFloat = 32
     static let xxxl: CGFloat = 48
-    /// Manuscript measure: the page text column never exceeds this (≈ 66 characters at 17 pt Newsreader).
-    static let measure: CGFloat = 620
+    /// Script measure: the page text column never exceeds this (≈ 64 characters of New York 19).
+    static let measure: CGFloat = 640
 }
 
-/// Radii are deliberately not one-size-fits-all. Small things are squarer (hardware), big things softer (paper).
+/// Radii follow macOS 26: small controls are rounded rectangles, large controls are capsules, and nested
+/// shapes are concentric (inner radius = outer radius − padding). Prefer `ConcentricRectangle` when nested.
 enum HaloRadius {
-    /// Keycaps, chips, tags.
-    static let chip: CGFloat = 4
-    /// Buttons, segmented control, toggles, fields.
-    static let control: CGFloat = 7
-    /// Rundown rows, inline panels.
-    static let row: CGFloat = 8
-    /// Floating panels, popovers, report sections.
-    static let panel: CGFloat = 12
-    /// The manuscript page.
-    static let page: CGFloat = 14
+    /// Tags, small chips.
+    static let chip: CGFloat = 5
+    /// Small/medium controls, fields.
+    static let control: CGFloat = 8
+    /// List rows, inline panels.
+    static let row: CGFloat = 10
+    /// Cards, grouped sections, popovers.
+    static let panel: CGFloat = 14
+    /// Script page thumbnails and the page itself.
+    static let page: CGFloat = 12
+    /// Windows with a toolbar on macOS 26 (match the system so inner shapes stay concentric).
+    static let window: CGFloat = 16
 }
 
-/// Depth comes from hairlines and a 1px bevel, not drop shadows. Only things that float above other
-/// windows (prompter, popovers) get a real shadow.
+/// Depth: documents (pages) get a soft, real shadow like a sheet of paper on a desk; controls get none;
+/// only the notch and floating glass get a heavy shadow.
 enum HaloElevation {
     static func floatingShadow(_ scheme: ColorScheme) -> (color: Color, radius: CGFloat, y: CGFloat) {
-        (Color.black.opacity(scheme == .dark ? 0.55 : 0.18), 18, 8)
+        (Color.black.opacity(scheme == .dark ? 0.55 : 0.16), 24, 10)
+    }
+    static func pageShadow(_ scheme: ColorScheme) -> (color: Color, radius: CGFloat, y: CGFloat) {
+        (Color.black.opacity(scheme == .dark ? 0.45 : 0.07), 10, 3)
     }
 }
 
 // MARK: - Motion
 
-/// Motion vocabulary. Physical, short, interruptible. High-frequency actions (selecting a row, opening a
-/// menu, typing) get no animation at all.
+/// Motion vocabulary: springs only (duration + bounce, per WWDC23 "Animate with springs"), interruptible,
+/// and nothing that happens a hundred times a day is animated.
 enum HaloMotion {
-    /// Toggles, segmented thumb, key press release. Fast and firm.
-    static let snap = Animation.spring(response: 0.26, dampingFraction: 0.86)
-    /// Panels, sheets, the prompter dropping from the notch.
-    static let settle = Animation.spring(response: 0.42, dampingFraction: 0.82)
-    /// Onboarding scene changes and other once-per-session moments. Allowed a hint of overshoot.
-    static let stage = Animation.spring(response: 0.55, dampingFraction: 0.78)
-    /// A lamp switching on: near-instant, then the bloom catches up.
-    static let ignite = Animation.easeOut(duration: 0.09)
-    static let bloom = Animation.easeOut(duration: 0.42)
-    /// A lamp switching off: incandescent cool-down, slower than on.
-    static let cool = Animation.easeIn(duration: 0.28)
-    /// VU meter ballistics (99% in ~300 ms, per the VU standard).
-    static let ballistics = Animation.easeOut(duration: 0.30)
+    /// Toggles, segmented thumb, hover lifts. Fast, no bounce.
+    static let snap = Animation.spring(duration: 0.24, bounce: 0)
+    /// Panels, popovers, the prompter dropping from the notch, sidebar items moving.
+    static let settle = Animation.spring(duration: 0.38, bounce: 0.08)
+    /// Once-per-session moments: home → editor zoom, onboarding scenes, the launch bloom.
+    static let stage = Animation.spring(duration: 0.55, bounce: 0.14)
+    /// The notch growing into a window (launch) and the editor flying up into the notch (go live).
+    static let bloom = Animation.spring(duration: 0.62, bounce: 0.12)
+    /// The halo lighting up: quick on, slow off (like a lamp).
+    static let ignite = Animation.easeOut(duration: 0.12)
+    static let cool = Animation.easeIn(duration: 0.35)
+    /// Level meters.
+    static let ballistics = Animation.easeOut(duration: 0.18)
     /// Hover feedback.
     static let hover = Animation.easeOut(duration: 0.12)
+
+    // `HaloMotion.reduceMotion` is declared in Onboarding/OnboardingView.swift (move it here when that file
+    // is rewritten for v2).
 
     /// Honour Reduce Motion: returns nil (no animation) when the user asked for less motion.
     static func respecting(_ a: Animation) -> Animation? {
@@ -154,22 +179,26 @@ enum HaloMotion {
 // MARK: - Formatting
 
 enum HaloFormat {
-    /// "4:07" under an hour, "1:04:07" over. Always tabular (use with HaloType.mono).
+    /// "4:07" under an hour, "1:04:07" over. Use with `.monospacedDigit()`.
     static func runTime(_ seconds: TimeInterval) -> String {
         let s = max(0, Int(seconds.rounded()))
         return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
                          : String(format: "%d:%02d", s / 60, s % 60)
     }
 
-    /// Broadcast-style timecode for live counters: "00:41", "12:03".
-    static func timecode(_ seconds: TimeInterval) -> String {
-        let s = max(0, Int(seconds))
-        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
-                         : String(format: "%02d:%02d", s / 60, s % 60)
-    }
+    /// Live elapsed time: "0:41", "12:03". (v1 zero-padded "00:41" broadcast timecode is gone.)
+    static func timecode(_ seconds: TimeInterval) -> String { runTime(seconds.rounded(.down)) }
 
     /// Estimated run time for a script at a natural pace (140 wpm).
     static func estimatedRunTime(words: Int, wpm: Double = 140) -> String {
         runTime(Double(words) / wpm * 60)
+    }
+
+    /// Human length: "About 4 min", "Under a minute".
+    static func aboutLength(words: Int, wpm: Double = 140) -> String {
+        let minutes = Double(words) / wpm
+        if words == 0 { return "Empty" }
+        if minutes < 1 { return "Under a minute" }
+        return "About \(Int(minutes.rounded())) min"
     }
 }

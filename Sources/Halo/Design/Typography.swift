@@ -2,153 +2,134 @@ import AppKit
 import CoreText
 import SwiftUI
 
-// MARK: - Bundled fonts
+// Typography v2: Apple's own faces, used with care. Nothing is bundled.
+//
+//   SF Pro (system)          the interface. Text/Display optical sizes switch automatically at 20 pt.
+//   SF Pro Expanded          the voice: wordmark, home title, big numbers. Sparingly (≤ 1 per screen).
+//   New York (system serif)  the words you will say out loud: the script page, page thumbnails, quotes.
+//   Monospaced digits        every number that changes (`.monospacedDigit()`), never a mono font.
+//
+// Why: the "AI look" is a handful of free web fonts (Inter, Instrument, Geist, Newsreader, Fraunces, Plex,
+// Space Grotesk…). SF's width axis and New York only exist natively on Apple platforms, so a page generated
+// for the web can't have them; used with tight display tracking and real hierarchy they read as a Mac app
+// made by people who know the platform. Licensing: system fonts via system APIs, so nothing to embed.
 
-/// Registers Halo's bundled, open-licence (SIL OFL 1.1) fonts for this process.
-///
-/// The fonts live in `Resources/Fonts`, which SwiftPM copies into the `Halo_Halo.bundle` resource bundle.
-/// `scripts/bundle.sh` copies that bundle to `Halo.app/Contents/Resources/`. We locate it ourselves rather
-/// than through `Bundle.module`, whose generated accessor looks next to the .app (not inside it) and
-/// traps when the bundle is missing.
+// MARK: - Fonts (bundling removed)
+
+/// v1 registered bundled OFL fonts. v2 uses system fonts only, so this is a no-op kept for call sites.
 @MainActor
 enum HaloFonts {
-    private(set) static var registered: [String] = []
-    private(set) static var sourceDirectory: URL?
-    private static var didRegister = false
-
-    static let resourceBundleName = "Halo_Halo.bundle"
-
-    /// Where the SwiftPM resource bundle can be: inside the .app, next to the .app, or next to the binary
-    /// (`swift run` / `.build/debug`).
-    static var fontDirectoryCandidates: [URL] {
-        var bases: [URL] = []
-        if let r = Bundle.main.resourceURL { bases.append(r) }
-        bases.append(Bundle.main.bundleURL)
-        if let exe = Bundle.main.executableURL { bases.append(exe.deletingLastPathComponent()) }
-        return bases.map { $0.appendingPathComponent(resourceBundleName).appendingPathComponent("Fonts") }
-    }
-
-    /// Idempotent. Call once at launch, before any window is built.
-    static func register() {
-        guard !didRegister else { return }
-        didRegister = true
-        let fm = FileManager.default
-        guard let dir = fontDirectoryCandidates.first(where: { fm.fileExists(atPath: $0.path) }),
-              let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
-            NSLog("[Halo] Bundled fonts not found; falling back to system fonts.")
-            return
-        }
-        sourceDirectory = dir
-        for url in files where ["ttf", "otf"].contains(url.pathExtension.lowercased()) {
-            var error: Unmanaged<CFError>?
-            if CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error) {
-                registered.append(url.lastPathComponent)
-            } else if let e = error?.takeRetainedValue(),
-                      CFErrorGetCode(e) == CTFontManagerError.alreadyRegistered.rawValue {
-                registered.append(url.lastPathComponent)
-            } else {
-                NSLog("[Halo] Could not register font %@", url.lastPathComponent)
-            }
-        }
-    }
-
-    /// True when every family Halo designs with resolved to the real font (not a fallback).
-    static var allFamiliesAvailable: Bool {
-        HaloFace.allCases.allSatisfy { NSFont(name: $0.postScriptName, size: 12) != nil }
-    }
-
-    /// One line per face, for verification logs.
+    static func register() {}
+    static var allFamiliesAvailable: Bool { true }
     static func report() -> String {
-        var lines = ["fonts from: \(sourceDirectory?.path ?? "NOT FOUND")"]
-        for face in HaloFace.allCases {
-            let f = NSFont(name: face.postScriptName, size: 12)
-            lines.append("  \(face.postScriptName): \(f.map { "OK (\($0.familyName ?? "?"))" } ?? "MISSING")")
-        }
-        return lines.joined(separator: "\n")
+        HaloFace.allCases.map { face in
+            let f = face.nsFont(14)
+            return "  \(face): \(f.fontName) (\(f.familyName ?? "?"))"
+        }.joined(separator: "\n")
     }
 }
 
-/// The four families (and their files). All SIL Open Font License 1.1, licences in Resources/Fonts/licenses.
+/// The faces Halo designs with. All are system faces resolved through AppKit's system-font APIs.
 enum HaloFace: CaseIterable {
-    /// Instrument Serif: display voice. Titles, onboarding lines, empty states, report headline. ≥ 20 pt only.
-    case display, displayItalic
-    /// Instrument Sans (variable wght 400–700, wdth 75–100): all interface text.
-    case ui
-    /// Newsreader (variable wght 200–800, opsz 6–72): the manuscript you write and read.
-    case manuscript, manuscriptItalic
-    /// IBM Plex Mono: slate labels, numerals, timecode, keycaps.
-    case mono, monoMedium, monoSemibold
+    case text, display, expanded, compressed, serif, serifItalic, rounded
 
-    var postScriptName: String {
+    func nsFont(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
         switch self {
-        case .display: "InstrumentSerif-Regular"
-        case .displayItalic: "InstrumentSerif-Italic"
-        case .ui: "InstrumentSans-Regular"
-        case .manuscript: "Newsreader16pt-Regular"
-        case .manuscriptItalic: "Newsreader16pt-Italic"
-        case .mono: "IBMPlexMono-Regular"
-        case .monoMedium: "IBMPlexMono-Medium"
-        case .monoSemibold: "IBMPlexMono-SemiBold"
+        case .text, .display: NSFont.systemFont(ofSize: size, weight: weight)
+        case .expanded: NSFont.systemFont(ofSize: size, weight: weight, width: .expanded)
+        case .compressed: NSFont.systemFont(ofSize: size, weight: weight, width: .compressed)
+        case .serif: HaloType.nsSerif(size, weight)
+        case .serifItalic: HaloType.nsSerif(size, weight, italic: true)
+        case .rounded: HaloType.nsDesign(.rounded, size, weight)
         }
     }
 }
 
 // MARK: - Type helpers
 
-/// Font builders. Every builder falls back to a matching system font if the bundled face is missing,
-/// so nothing ever renders as Helvetica-by-accident.
 enum HaloType {
     enum Weight: CGFloat {
-        case regular = 400, medium = 500, semibold = 600, bold = 700
+        case light = 300, regular = 400, medium = 500, semibold = 600, bold = 700, heavy = 800, black = 900
         var system: NSFont.Weight {
-            switch self { case .regular: .regular; case .medium: .medium; case .semibold: .semibold; case .bold: .bold }
+            switch self {
+            case .light: .light; case .regular: .regular; case .medium: .medium; case .semibold: .semibold
+            case .bold: .bold; case .heavy: .heavy; case .black: .black
+            }
+        }
+        var swiftUI: Font.Weight {
+            switch self {
+            case .light: .light; case .regular: .regular; case .medium: .medium; case .semibold: .semibold
+            case .bold: .bold; case .heavy: .heavy; case .black: .black
+            }
         }
     }
 
-    private static let wght = 0x77676874 as NSNumber // 'wght'
-    private static let wdth = 0x77647468 as NSNumber // 'wdth'
-    private static let opsz = 0x6F70737A as NSNumber // 'opsz'
-
-    private static func variable(_ ps: String, size: CGFloat, axes: [NSNumber: CGFloat]) -> NSFont? {
-        guard NSFont(name: ps, size: size) != nil else { return nil }
-        let d = NSFontDescriptor(fontAttributes: [.name: ps, .variation: axes.mapValues { $0 as NSNumber }])
-        return NSFont(descriptor: d, size: size)
+    enum Width {
+        case standard, condensed, compressed, expanded
+        var ns: NSFont.Width {
+            switch self { case .standard: .standard; case .condensed: .condensed; case .compressed: .compressed; case .expanded: .expanded }
+        }
     }
 
-    // AppKit fonts (for NSTextView-based editors, menus, attributed strings).
+    // AppKit fonts (NSTextView editors, attributed strings, menus).
 
-    /// Instrument Serif. Use at 20 pt and up.
-    static func nsDisplay(_ size: CGFloat, italic: Bool = false) -> NSFont {
-        NSFont(name: (italic ? HaloFace.displayItalic : .display).postScriptName, size: size)
-            ?? NSFont(descriptor: NSFont.systemFont(ofSize: size).fontDescriptor.withDesign(.serif)!, size: size)!
+    /// SF Pro at any width.
+    static func nsSF(_ size: CGFloat, _ weight: Weight = .regular, width: Width = .standard) -> NSFont {
+        NSFont.systemFont(ofSize: size, weight: weight.system, width: width.ns)
     }
 
-    /// Instrument Sans. `width` 75 (condensed) … 100 (normal).
+    /// New York. Optical size is chosen by the system from the point size.
+    static func nsSerif(_ size: CGFloat, _ weight: NSFont.Weight = .regular, italic: Bool = false) -> NSFont {
+        var d = NSFont.systemFont(ofSize: size, weight: weight).fontDescriptor
+        d = d.withDesign(.serif) ?? d
+        if italic { d = d.withSymbolicTraits(.italic) }
+        return NSFont(descriptor: d, size: size) ?? NSFont.systemFont(ofSize: size, weight: weight)
+    }
+
+    static func nsDesign(_ design: NSFontDescriptor.SystemDesign, _ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
+        let base = NSFont.systemFont(ofSize: size, weight: weight)
+        return base.fontDescriptor.withDesign(design).flatMap { NSFont(descriptor: $0, size: size) } ?? base
+    }
+
+    /// SF Pro with tabular (monospaced) digits — the v2 replacement for every mono font.
+    static func nsNumeric(_ size: CGFloat, _ weight: Weight = .regular, width: Width = .standard) -> NSFont {
+        let f = nsSF(size, weight, width: width)
+        let d = f.fontDescriptor.addingAttributes([.featureSettings: [[
+            NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
+            NSFontDescriptor.FeatureKey.selectorIdentifier: kMonospacedNumbersSelector,
+        ]]])
+        return NSFont(descriptor: d, size: size) ?? f
+    }
+
+    // v1 AppKit names → v2 faces.
+    /// v1 Instrument Serif display → SF Pro Bold.
+    static func nsDisplay(_ size: CGFloat, italic: Bool = false) -> NSFont { nsSF(size, .bold) }
+    /// v1 Instrument Sans → SF Pro. `width` < 88 maps to Condensed.
     static func nsUI(_ size: CGFloat, _ weight: Weight = .regular, width: CGFloat = 100) -> NSFont {
-        variable(HaloFace.ui.postScriptName, size: size, axes: [wght: weight.rawValue, wdth: width])
-            ?? NSFont.systemFont(ofSize: size, weight: weight.system)
+        nsSF(size, weight, width: width < 88 ? .condensed : .standard)
     }
-
-    /// Newsreader with optical size matched to the point size (clamped to the font's 6–72 range).
+    /// v1 Newsreader → New York.
     static func nsManuscript(_ size: CGFloat, weight: CGFloat = 400, italic: Bool = false) -> NSFont {
-        let face: HaloFace = italic ? .manuscriptItalic : .manuscript
-        return variable(face.postScriptName, size: size, axes: [wght: weight, opsz: min(72, max(6, size))])
-            ?? NSFont(descriptor: NSFont.systemFont(ofSize: size).fontDescriptor.withDesign(.serif)!, size: size)!
+        nsSerif(size, (Weight(rawValue: (weight / 100).rounded() * 100) ?? .regular).system, italic: italic)
     }
-
-    /// IBM Plex Mono.
-    static func nsMono(_ size: CGFloat, _ weight: Weight = .regular) -> NSFont {
-        let face: HaloFace = switch weight {
-        case .regular: .mono
-        case .medium: .monoMedium
-        case .semibold, .bold: .monoSemibold
-        }
-        return NSFont(name: face.postScriptName, size: size)
-            ?? NSFont.monospacedSystemFont(ofSize: size, weight: weight.system)
-    }
+    /// v1 IBM Plex Mono → SF Pro with tabular digits. (No mono font anywhere in v2.)
+    static func nsMono(_ size: CGFloat, _ weight: Weight = .regular) -> NSFont { nsNumeric(size, weight) }
 
     // SwiftUI fonts.
 
+    static func sf(_ size: CGFloat, _ weight: Weight = .regular, width: Width = .standard) -> Font {
+        Font(nsSF(size, weight, width: width))
+    }
+    static func expanded(_ size: CGFloat, _ weight: Weight = .semibold) -> Font { sf(size, weight, width: .expanded) }
+    static func compressed(_ size: CGFloat, _ weight: Weight = .semibold) -> Font { sf(size, weight, width: .compressed) }
+    static func serif(_ size: CGFloat, _ weight: Weight = .regular, italic: Bool = false) -> Font {
+        Font(nsSerif(size, weight.system, italic: italic))
+    }
+    static func numeric(_ size: CGFloat, _ weight: Weight = .regular, width: Width = .standard) -> Font {
+        Font(nsNumeric(size, weight, width: width))
+    }
+
+    // v1 SwiftUI names → v2.
     static func display(_ size: CGFloat, italic: Bool = false) -> Font { Font(nsDisplay(size, italic: italic)) }
     static func ui(_ size: CGFloat, _ weight: Weight = .regular, width: CGFloat = 100) -> Font {
         Font(nsUI(size, weight, width: width))
@@ -159,66 +140,81 @@ enum HaloType {
     static func mono(_ size: CGFloat, _ weight: Weight = .regular) -> Font { Font(nsMono(size, weight)) }
 }
 
-/// The type scale. Apply with `.haloText(.title)`; it sets font, tracking and line spacing together.
+/// The type scale. Apply with `.haloText(.title)`; it sets font, tracking and leading together.
+/// Every label is sentence case. Nothing is uppercased, nothing is letter-spaced open.
 enum HaloTextStyle {
-    /// Onboarding hero lines. Instrument Serif 46.
+    /// SF Pro Expanded Semibold 30. The single "voice" line on a screen: wordmark, onboarding scene line.
+    case voice
+    /// SF Pro Bold 34. Window-level headline (onboarding, report verdict).
     case hero
-    /// Window-level headline: report title, onboarding scene title. Instrument Serif 32.
+    /// SF Pro Bold 26. Screen title ("Scripts" on Home, settings pane title).
     case headline
-    /// Script title in the editor, empty-state line. Instrument Serif 28.
+    /// SF Pro Bold 20. Section titles, empty-state line.
     case title
-    /// Section title in settings/report. Instrument Sans SemiBold 15.
+    /// New York Bold 30. The script's title, on its own page.
+    case pageTitle
+    /// SF Pro Semibold 15. Group headings in settings/report.
     case heading
-    /// Default interface text. Instrument Sans 13.
+    /// SF Pro 13. Default interface text.
     case body
-    /// Emphasised interface text (row titles, button labels). Instrument Sans Medium 13.
+    /// SF Pro Semibold 13. Row titles, button labels.
     case bodyStrong
-    /// Captions, footers, help. Instrument Sans 11.5.
+    /// SF Pro 11.5. Captions, metadata, help.
     case caption
-    /// Silkscreen label: IBM Plex Mono Medium 10, UPPERCASE, tracked. Use `.textCase(.uppercase)` is applied.
+    /// v1 "slate" (uppercase mono micro-label) is retired: now a sentence-case SF Pro Medium 11.5 caption.
     case slate
-    /// Numerals and readouts: IBM Plex Mono Medium 15.
+    /// SF Pro Semibold 15, tabular digits. A number that matters (run time, words, pace).
     case readout
-    /// Small numerals inline with text: IBM Plex Mono 11.5.
+    /// SF Pro Expanded Semibold 34, tabular digits. One big number (report, countdown).
+    case bigNumber
+    /// SF Pro 11.5, tabular digits. Small numbers inline with text.
     case numeric
-    /// The manuscript: Newsreader 17 with generous leading.
+    /// New York 19, 1.5 leading. The script.
     case manuscript
-    /// Stage directions / [notes] and empty-state asides: Newsreader Italic 17.
+    /// New York Italic 19. [Directions] inside a script.
     case direction
+    /// New York 13.5. First lines of a script on a page thumbnail.
+    case excerpt
 
     var font: Font {
         switch self {
-        case .hero: HaloType.display(46)
-        case .headline: HaloType.display(32)
-        case .title: HaloType.display(28)
-        case .heading: HaloType.ui(15, .semibold)
-        case .body: HaloType.ui(13)
-        case .bodyStrong: HaloType.ui(13, .medium)
-        case .caption: HaloType.ui(11.5)
-        case .slate: HaloType.mono(10, .medium)
-        case .readout: HaloType.mono(15, .medium)
-        case .numeric: HaloType.mono(11.5)
-        case .manuscript: HaloType.manuscript(17)
-        case .direction: HaloType.manuscript(17, italic: true)
+        case .voice: HaloType.expanded(30, .semibold)
+        case .hero: HaloType.sf(34, .bold)
+        case .headline: HaloType.sf(26, .bold)
+        case .title: HaloType.sf(20, .bold)
+        case .pageTitle: HaloType.serif(30, .bold)
+        case .heading: HaloType.sf(15, .semibold)
+        case .body: HaloType.sf(13)
+        case .bodyStrong: HaloType.sf(13, .semibold)
+        case .caption: HaloType.sf(11.5)
+        case .slate: HaloType.sf(11.5, .medium)
+        case .readout: HaloType.numeric(15, .semibold)
+        case .bigNumber: HaloType.numeric(34, .semibold, width: .expanded)
+        case .numeric: HaloType.numeric(11.5)
+        case .manuscript: HaloType.serif(19)
+        case .direction: HaloType.serif(19, italic: true)
+        case .excerpt: HaloType.serif(13.5)
         }
     }
 
+    /// Extra tracking on top of SF's built-in per-size tracking. Display sizes run tight.
     var tracking: CGFloat {
         switch self {
-        case .hero: -0.6
-        case .headline: -0.3
-        case .title: -0.2
-        case .slate: 1.1
-        case .heading: -0.1
+        case .voice: -0.6
+        case .hero: -0.9
+        case .headline: -0.6
+        case .title: -0.3
+        case .pageTitle: -0.5
+        case .bigNumber: -0.8
         default: 0
         }
     }
 
     var lineSpacing: CGFloat {
         switch self {
-        case .manuscript, .direction: 17 * 0.5   // ≈ 1.5 line height
-        case .hero: -4
-        case .headline: -2
+        case .manuscript, .direction: 9.5   // ≈ 1.5 line height
+        case .excerpt: 3
+        case .hero, .headline, .voice: -2
         case .body, .bodyStrong, .caption: 2
         default: 0
         }
@@ -226,12 +222,11 @@ enum HaloTextStyle {
 }
 
 extension View {
-    /// Applies a Halo text style (font + tracking + leading, and uppercase for `.slate`).
+    /// Applies a Halo text style (font + tracking + leading + tabular digits). Never changes case.
     func haloText(_ style: HaloTextStyle) -> some View {
         self.font(style.font)
             .tracking(style.tracking)
             .lineSpacing(style.lineSpacing)
-            .textCase(style == .slate ? .uppercase : nil)
             .monospacedDigit()
     }
 }

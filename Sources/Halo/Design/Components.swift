@@ -1,91 +1,76 @@
 import AppKit
 import SwiftUI
 
-// Reusable Halo components. Styled per docs/design/DESIGN.md ("Studio Manuscript"), never system defaults.
-// Every component reads colours from HaloColor, so it follows light/dark automatically.
+// Halo v2 components ("Eyeline"). Rules these follow (DESIGN-v2.md §4):
+//   • Native first: if macOS has the control, wrap it (Toggle → .switch, menus, pickers) rather than fake it.
+//   • No fake hardware: no keycaps, lamps, bezels or bevels. Shortcuts are plain "⌘↩" text.
+//   • Sentence case everywhere. No uppercase, no letter-spaced labels, no mono font.
+//   • Gold is light, not decoration: it appears only where your eyes should go or when you're live.
+// v1 type names are kept (TallyLight, Keycap, SlateLabel, GoLiveButton, HaloSegmented, RundownRow, …) so
+// existing screens compile and shift toward v2 immediately; their doc comments say what they are now.
 
-// MARK: - Tally light
+// MARK: - Live dot (was: TallyLight)
 
-/// A recessed studio lamp. Unlit it is dark red glass in a bezel; lit it glows tally red with a bloom.
-/// Only ever lit when Halo is actually live.
+/// v2: a small halo. Idle it is a hollow ring in tertiary ink; live it fills with halo gold and glows.
+/// Kept under the v1 name `TallyLight`.
 struct TallyLight: View {
     var isLive: Bool
     var size: CGFloat = 10
-    @State private var bloom = false
 
     var body: some View {
         ZStack {
-            // Bezel.
-            Circle()
-                .fill(LinearGradient(colors: [Color.black.opacity(0.55), Color.white.opacity(0.10)],
-                                     startPoint: .top, endPoint: .bottom))
-                .frame(width: size + 3, height: size + 3)
-            // Glass.
-            Circle()
-                .fill(RadialGradient(colors: isLive ? [HaloColor.tallyGlow, HaloColor.tally] : [HaloColor.tallyOff, Color.black.opacity(0.85)],
-                                     center: UnitPoint(x: 0.4, y: 0.35), startRadius: 0, endRadius: size * 0.6))
-                .frame(width: size, height: size)
-            // Specular.
-            Circle()
-                .fill(Color.white.opacity(isLive ? 0.75 : 0.18))
-                .frame(width: size * 0.28, height: size * 0.22)
-                .offset(x: -size * 0.16, y: -size * 0.2)
-                .blur(radius: size * 0.04)
+            Circle().strokeBorder(isLive ? HaloColor.halo : HaloColor.inkTertiary, lineWidth: max(1.2, size * 0.16))
+            Circle().fill(HaloColor.halo).padding(size * 0.26).opacity(isLive ? 1 : 0)
         }
-        .shadow(color: HaloColor.tally.opacity(isLive ? (bloom ? 0.85 : 0.5) : 0), radius: isLive ? size * 0.9 : 0)
-        .shadow(color: HaloColor.tally.opacity(isLive ? 0.35 : 0), radius: isLive ? size * 2.2 : 0)
+        .frame(width: size, height: size)
+        .shadow(color: HaloColor.haloGlow.opacity(isLive ? 0.75 : 0), radius: isLive ? size * 0.6 : 0)
         .animation(isLive ? HaloMotion.ignite : HaloMotion.cool, value: isLive)
-        .onChange(of: isLive) { _, live in
-            withAnimation(HaloMotion.respecting(HaloMotion.bloom)) { bloom = live }
-        }
-        .onAppear { bloom = isLive }
         .accessibilityLabel(isLive ? "Live" : "Not live")
     }
 }
 
-// MARK: - Keycap
+typealias LiveDot = TallyLight
 
-/// Keyboard shortcut hint, drawn as small physical keys: `Keycap("⌘", "↩")`.
+// MARK: - Shortcut hint (was: Keycap)
+
+/// v2: a keyboard shortcut is plain text in the secondary colour ("⌘↩"), exactly like a macOS menu.
+/// No drawn keys. Kept under the v1 name `Keycap`.
 struct Keycap: View {
     var keys: [String]
     var onDark = false
     init(_ keys: String..., onDark: Bool = false) { self.keys = keys; self.onDark = onDark }
+    init(keys: [String], onDark: Bool = false) { self.keys = keys; self.onDark = onDark }
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(Array(keys.enumerated()), id: \.offset) { _, k in
-                Text(k)
-                    .font(HaloType.mono(10.5, .medium))
-                    .foregroundStyle(onDark ? HaloColor.keyInk.opacity(0.72) : HaloColor.inkSecondary)
-                    .frame(minWidth: 15, minHeight: 16)
-                    .padding(.horizontal, k.count > 1 ? 4 : 2)
-                    .background {
-                        RoundedRectangle(cornerRadius: HaloRadius.chip, style: .continuous)
-                            .fill(onDark ? Color.white.opacity(0.08) : HaloColor.raised)
-                            .overlay(alignment: .bottom) {
-                                // Key depth: a slightly darker bottom lip.
-                                RoundedRectangle(cornerRadius: HaloRadius.chip, style: .continuous)
-                                    .strokeBorder(onDark ? Color.black.opacity(0.4) : HaloColor.hairlineStrong, lineWidth: 1)
-                            }
-                            .shadow(color: .black.opacity(onDark ? 0.5 : 0.10), radius: 0, y: 1)
-                    }
-            }
-        }
-        .accessibilityHidden(true)
+        Text(keys.map { $0 == "esc" ? "esc" : $0 }.joined(separator: keys.contains { $0.count > 1 } ? " " : ""))
+            .font(HaloType.sf(12, .regular))
+            .foregroundStyle(onDark ? Color.white.opacity(0.5) : HaloColor.inkTertiary)
+            .accessibilityHidden(true)
     }
 }
 
-// MARK: - Slate label & readout
+typealias ShortcutHint = Keycap
 
-/// Silkscreen label: tiny tracked mono caps, like the printing on a piece of studio equipment.
+// MARK: - Labels and readouts
+
+/// v2: a sentence-case caption (SF Pro Medium 11.5, secondary). The v1 uppercase tracked mono "slate" is
+/// banned; prefer not labelling at all (DESIGN-v2 §3.3). Kept under the v1 name.
 struct SlateLabel: View {
     var text: String
-    var color: Color = HaloColor.inkTertiary
-    init(_ text: String, color: Color = HaloColor.inkTertiary) { self.text = text; self.color = color }
-    var body: some View { Text(text).haloText(.slate).foregroundStyle(color) }
+    var color: Color = HaloColor.inkSecondary
+    init(_ text: String, color: Color = HaloColor.inkSecondary) { self.text = text; self.color = color }
+    var body: some View { Text(Self.sentence(text)).haloText(.slate).foregroundStyle(color) }
+
+    /// "RUN TIME" → "Run time". v1 call sites sometimes pass shouty strings.
+    static func sentence(_ s: String) -> String {
+        guard s == s.uppercased(), s.contains(where: \.isLetter) else { return s }
+        let lower = s.lowercased()
+        return lower.prefix(1).uppercased() + lower.dropFirst()
+    }
 }
 
-/// A labelled numeric readout: `Readout("Run time", "4:07")`.
+/// A number with a quiet caption under it: `Readout("Run time", "4:07")` → **4:07** / Run time.
+/// Value first (it's what you scan for), caption second, like the Weather and Fitness apps.
 struct Readout: View {
     var label: String
     var value: String
@@ -94,97 +79,91 @@ struct Readout: View {
         self.label = label; self.value = value; self.valueColor = valueColor
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            SlateLabel(label)
+        VStack(alignment: .leading, spacing: 1) {
             Text(value).haloText(.readout).foregroundStyle(valueColor)
                 .contentTransition(.numericText())
+            Text(SlateLabel.sentence(label)).haloText(.caption).foregroundStyle(HaloColor.inkSecondary)
         }
         .accessibilityElement(children: .combine)
     }
 }
 
-// MARK: - Go live
+// MARK: - Go live (the notch button)
 
-/// The one big control. A dark console key with a tally lamp, the label, and its shortcut.
-/// Idle: "GO LIVE" with an unlit lamp. Live: the key turns oxblood, the lamp lights, and the label becomes
-/// "ON AIR" with a running timecode. Tapping while live is the caller's choice (stop or restart).
+/// The one big control, and Halo's signature object: a miniature of the notch prompter. A black capsule
+/// with a halo ring on the left. Idle: ring is white, label "Go live", shortcut "⌘↩". Live: the ring lights
+/// gold and glows, the label becomes the elapsed time and "Stop".
 struct GoLiveButton: View {
     var isLive: Bool
-    /// Elapsed seconds while live (shown as timecode). Ignored when idle.
+    /// Elapsed seconds while live. Ignored when idle.
     var elapsed: TimeInterval = 0
     var shortcutHint = true
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
-                TallyLight(isLive: isLive, size: 9)
+            HStack(spacing: 9) {
+                HaloRing(lit: isLive, size: 15, lineWidth: 2.2)
                 if isLive {
-                    Text("ON AIR").font(HaloType.mono(12, .semibold)).tracking(1.6)
-                    Text(HaloFormat.timecode(elapsed)).font(HaloType.mono(12, .medium))
-                        .foregroundStyle(HaloColor.keyInk.opacity(0.7))
+                    Text(HaloFormat.timecode(elapsed)).font(HaloType.numeric(13, .semibold))
                         .contentTransition(.numericText())
+                    Text("Stop").font(HaloType.sf(13, .medium)).foregroundStyle(HaloColor.notchInkSecondary)
                 } else {
-                    Text("GO LIVE").font(HaloType.mono(12, .semibold)).tracking(1.6)
+                    Text("Go live").font(HaloType.sf(13, .semibold))
                 }
                 if shortcutHint {
-                    Keycap(isLive ? "⌘" : "⌘", isLive ? "." : "↩", onDark: true).padding(.leading, 4)
+                    Text(isLive ? "⌘." : "⌘↩").font(HaloType.sf(12)).foregroundStyle(Color.white.opacity(0.42))
                 }
             }
-            .foregroundStyle(HaloColor.keyInk)
-            .padding(.leading, 14).padding(.trailing, shortcutHint ? 8 : 16)
-            .frame(height: 36)
+            .foregroundStyle(HaloColor.notchInk)
+            .padding(.leading, 12).padding(.trailing, 16)
+            .frame(height: 34)
         }
-        .buttonStyle(ConsoleKeyStyle(live: isLive))
-        .accessibilityLabel(isLive ? "On air. Stop" : "Go live")
+        .buttonStyle(NotchButtonStyle())
+        .accessibilityLabel(isLive ? "Live. Stop" : "Go live")
     }
 }
 
-/// Machined dark key surface shared by Go live (and any other console key).
-struct ConsoleKeyStyle: ButtonStyle {
+/// Black notch-glass capsule shared by Go live and any other "this talks to the prompter" button.
+/// Kept also under the v1 name `ConsoleKeyStyle`.
+struct NotchButtonStyle: ButtonStyle {
     var live = false
-    func makeBody(configuration: Configuration) -> some View {
-        ConsoleKey(configuration: configuration, live: live)
-    }
+    func makeBody(configuration: Configuration) -> some View { NotchKey(configuration: configuration) }
 
-    private struct ConsoleKey: View {
+    private struct NotchKey: View {
         let configuration: ButtonStyleConfiguration
-        let live: Bool
         @State private var hover = false
         @Environment(\.isEnabled) private var enabled
+        @Environment(\.colorScheme) private var scheme
 
         var body: some View {
             let pressed = configuration.isPressed
             configuration.label
                 .background {
-                    let shape = RoundedRectangle(cornerRadius: HaloRadius.control + 1, style: .continuous)
-                    shape.fill(LinearGradient(colors: live ? [HaloColor.liveKeyTop, HaloColor.liveKeyBottom]
-                                                           : [HaloColor.keyTop, HaloColor.keyBottom],
-                                              startPoint: .top, endPoint: .bottom))
-                        .brightness(pressed ? -0.04 : (hover ? 0.025 : 0))
-                        .overlay(shape.strokeBorder(Color.black.opacity(0.55), lineWidth: 1))
-                        .overlay(alignment: .top) {
-                            // Bevel: a 1px highlight along the top edge.
-                            shape.inset(by: 1).stroke(LinearGradient(colors: [Color.white.opacity(pressed ? 0.04 : 0.13), .clear],
-                                                                     startPoint: .top, endPoint: .center), lineWidth: 1)
-                        }
-                        .shadow(color: .black.opacity(pressed ? 0.12 : 0.28), radius: pressed ? 0.5 : 1.5, y: pressed ? 0.5 : 1.5)
+                    Capsule().fill(HaloColor.notch)
+                        .overlay(Capsule().fill(Color.white.opacity(pressed ? 0.04 : (hover ? 0.09 : 0))))
+                        .overlay(Capsule().strokeBorder(HaloColor.notchEdge, lineWidth: 1))
+                        .overlay(Capsule().inset(by: 0.5).stroke(LinearGradient(colors: [Color.white.opacity(0.16), .clear],
+                                                                               startPoint: .top, endPoint: .center), lineWidth: 1))
+                        .shadow(color: .black.opacity(scheme == .dark ? 0.5 : 0.22), radius: pressed ? 1 : 4, y: pressed ? 0.5 : 2)
                 }
-                .offset(y: pressed ? 0.5 : 0)
-                .opacity(enabled ? 1 : 0.45)
+                .scaleEffect(pressed ? 0.97 : 1)
+                .opacity(enabled ? 1 : 0.4)
                 .animation(pressed ? nil : HaloMotion.snap, value: pressed)
                 .onHover { h in withAnimation(HaloMotion.hover) { hover = h } }
         }
     }
 }
 
+typealias ConsoleKeyStyle = NotchButtonStyle
+
 // MARK: - Buttons
 
-/// Halo's ordinary buttons.
-/// - primary: ink-filled, inverted text. One per view, for the obvious next step (not Go live — that has its own key).
-/// - secondary: raised paper with a hairline.
-/// - quiet: text only, for Back / Skip / Cancel.
-/// - cue: gold, used only where the action is "take me to my place" (e.g. onboarding "Read it").
+/// Halo's ordinary buttons. macOS 26 shapes: regular size is a capsule, compact is a rounded rect.
+/// - primary: ink-filled (black in light, white in dark). One per view, the obvious next step.
+/// - secondary: neutral fill, no border.
+/// - quiet: text only (Back, Skip, Cancel).
+/// - cue: halo gold fill. Only for "take me to my place" moments (rare; onboarding "Read it").
 struct HaloButtonStyle: ButtonStyle {
     enum Kind { case primary, secondary, quiet, cue }
     var kind: Kind = .secondary
@@ -203,29 +182,21 @@ struct HaloButtonStyle: ButtonStyle {
 
         var body: some View {
             let pressed = configuration.isPressed
-            let shape = RoundedRectangle(cornerRadius: HaloRadius.control, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: compact ? HaloRadius.control - 1 : 100, style: .continuous)
             configuration.label
-                .font(HaloType.ui(compact ? 12 : 13, .medium))
+                .font(HaloType.sf(compact ? 12 : 13, kind == .primary || kind == .cue ? .semibold : .medium))
                 .foregroundStyle(foreground)
-                .padding(.horizontal, kind == .quiet ? 6 : (compact ? 10 : 14))
+                .padding(.horizontal, kind == .quiet ? 8 : (compact ? 10 : 16))
                 .frame(height: compact ? 26 : 32)
                 .background {
                     switch kind {
-                    case .primary:
-                        shape.fill(HaloColor.ink).brightness(pressed ? -0.08 : (hover ? 0.06 : 0))
-                    case .cue:
-                        shape.fill(HaloColor.cue).brightness(pressed ? -0.06 : (hover ? 0.03 : 0))
-                            .overlay(shape.strokeBorder(Color.black.opacity(0.12)))
-                    case .secondary:
-                        shape.fill(HaloColor.raised).brightness(pressed ? -0.03 : 0)
-                            .overlay(shape.strokeBorder(hover ? HaloColor.hairlineStrong : HaloColor.hairline))
-                            .shadow(color: .black.opacity(0.05), radius: 0, y: 1)
-                    case .quiet:
-                        shape.fill(HaloColor.ink.opacity(hover ? 0.06 : 0))
+                    case .primary: shape.fill(HaloColor.ink).opacity(pressed ? 0.8 : (hover ? 0.9 : 1))
+                    case .cue: shape.fill(HaloColor.halo).brightness(pressed ? -0.06 : (hover ? 0.03 : 0))
+                    case .secondary: shape.fill(HaloColor.well).overlay(shape.fill(HaloColor.ink.opacity(pressed ? 0.08 : (hover ? 0.04 : 0))))
+                    case .quiet: shape.fill(HaloColor.ink.opacity(pressed ? 0.08 : (hover ? 0.05 : 0)))
                     }
                 }
                 .contentShape(shape)
-                .scaleEffect(pressed ? 0.985 : 1)
                 .opacity(enabled ? 1 : 0.4)
                 .animation(pressed ? nil : HaloMotion.snap, value: pressed)
                 .onHover { h in withAnimation(HaloMotion.hover) { hover = h } }
@@ -249,10 +220,14 @@ extension ButtonStyle where Self == HaloButtonStyle {
     static var haloCue: HaloButtonStyle { HaloButtonStyle(kind: .cue) }
 }
 
-// MARK: - Segmented switch
+extension ButtonStyle where Self == NotchButtonStyle {
+    static var haloNotch: NotchButtonStyle { NotchButtonStyle() }
+}
 
-/// A machined two-to-four way switch: recessed track, a raised thumb that slides between options.
-/// `HaloSegmented(selection: $mode, options: [.init(.script, "Script", glyph: .script), .init(.points, "Talking points", glyph: .points)])`
+// MARK: - Segmented control
+
+/// A macOS 26-style segmented control: neutral capsule track, white (light) / grey (dark) capsule thumb that
+/// slides. Optional SF Symbol per option. Same API as v1.
 struct HaloSegmented<Value: Hashable>: View {
     struct Option {
         var value: Value
@@ -267,6 +242,7 @@ struct HaloSegmented<Value: Hashable>: View {
     var options: [Option]
     var compact = false
     @Namespace private var ns
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         HStack(spacing: 0) {
@@ -275,76 +251,48 @@ struct HaloSegmented<Value: Hashable>: View {
                 Button {
                     withAnimation(HaloMotion.respecting(HaloMotion.snap)) { selection = o.value }
                 } label: {
-                    HStack(spacing: 6) {
-                        if let g = o.glyph { ModeGlyph(kind: g, size: 11).foregroundStyle(on ? HaloColor.cueInk : HaloColor.inkTertiary) }
+                    HStack(spacing: 5) {
+                        if let g = o.glyph { ModeGlyph(kind: g, size: compact ? 10 : 11) }
                         Text(o.label)
                     }
-                    .font(HaloType.ui(compact ? 11.5 : 12.5, on ? .semibold : .medium))
+                    .font(HaloType.sf(compact ? 11.5 : 12.5, on ? .semibold : .regular))
                     .foregroundStyle(on ? HaloColor.ink : HaloColor.inkSecondary)
                     .padding(.horizontal, compact ? 10 : 13)
                     .frame(height: compact ? 22 : 26)
                     .background {
                         if on {
-                            RoundedRectangle(cornerRadius: HaloRadius.control - 2, style: .continuous)
-                                .fill(HaloColor.raised)
-                                .overlay(RoundedRectangle(cornerRadius: HaloRadius.control - 2, style: .continuous)
-                                    .strokeBorder(HaloColor.hairline))
-                                .shadow(color: .black.opacity(0.10), radius: 1, y: 1)
+                            Capsule().fill(scheme == .dark ? Color(white: 0.36) : .white)
+                                .shadow(color: .black.opacity(scheme == .dark ? 0.3 : 0.12), radius: 1.5, y: 0.5)
                                 .matchedGeometryEffect(id: "thumb", in: ns)
                         }
                     }
-                    .contentShape(Rectangle())
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
         .padding(2)
-        .background {
-            RoundedRectangle(cornerRadius: HaloRadius.control, style: .continuous)
-                .fill(HaloColor.well)
-                .overlay(RoundedRectangle(cornerRadius: HaloRadius.control, style: .continuous)
-                    .strokeBorder(HaloColor.hairline))
-        }
+        .background(Capsule().fill(HaloColor.well))
     }
 }
 
 // MARK: - Toggle
 
-/// A small hardware switch with an indicator LED on the thumb (cue gold when on). Replaces the system
-/// green switch. Use: `Toggle("Show timer", isOn: $x).toggleStyle(.halo)`.
+/// v2: the native macOS switch, small, with a label in Halo's body style. (v1 drew a fake hardware switch.)
+/// Use: `Toggle("Show timer", isOn: $x).toggleStyle(.halo)`.
 struct HaloToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: HaloSpace.m) {
             configuration.label
-                .font(HaloType.ui(13))
+                .font(HaloType.sf(13))
                 .foregroundStyle(HaloColor.ink)
             Spacer(minLength: HaloSpace.s)
-            Switch(isOn: configuration.$isOn)
-        }
-    }
-
-    private struct Switch: View {
-        @Binding var isOn: Bool
-        var body: some View {
-            let track = RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-            ZStack(alignment: isOn ? .trailing : .leading) {
-                track.fill(isOn ? HaloColor.ink : HaloColor.well)
-                    .overlay(track.strokeBorder(isOn ? Color.clear : HaloColor.hairlineStrong))
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(HaloColor.raised)
-                    .overlay(Circle().fill(isOn ? HaloColor.cue : HaloColor.hairlineStrong).frame(width: 4, height: 4)
-                        .shadow(color: HaloColor.cue.opacity(isOn ? 0.8 : 0), radius: 2))
-                    .frame(width: 15, height: 15)
-                    .shadow(color: .black.opacity(0.18), radius: 0.5, y: 0.5)
-                    .padding(2)
-            }
-            .frame(width: 34, height: 19)
-            .contentShape(Rectangle())
-            .onTapGesture { withAnimation(HaloMotion.respecting(HaloMotion.snap)) { isOn.toggle() } }
-            .accessibilityElement()
-            .accessibilityAddTraits(.isButton)
-            .accessibilityValue(isOn ? "On" : "Off")
+            Toggle("", isOn: configuration.$isOn)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+                .tint(HaloColor.ink)
         }
     }
 }
@@ -356,18 +304,17 @@ extension ToggleStyle where Self == HaloToggleStyle {
 // MARK: - Surfaces
 
 enum HaloSurfaceKind {
-    /// The manuscript page: paper fill, page radius, hairline.
+    /// A sheet of paper on the desk: white page, page radius, soft real shadow.
     case page
-    /// A raised panel (report sections, popovers inside windows).
+    /// A grouped section (settings, report): raised fill, panel radius, no border in light mode.
     case panel
-    /// A recessed well (fields, meters).
+    /// A recessed well (fields, tracks).
     case well
-    /// Console chrome (sidebar, transport bar). No border, no radius.
+    /// Window background. No border, no radius.
     case chrome
 }
 
 extension View {
-    /// Places the view on a Halo surface. Depth is hairline + bevel; no drop shadow.
     func haloSurface(_ kind: HaloSurfaceKind) -> some View {
         modifier(HaloSurfaceModifier(kind: kind))
     }
@@ -375,26 +322,28 @@ extension View {
 
 private struct HaloSurfaceModifier: ViewModifier {
     var kind: HaloSurfaceKind
+    @Environment(\.colorScheme) private var scheme
     func body(content: Content) -> some View {
         switch kind {
         case .chrome:
-            content.background(HaloColor.chrome)
+            content.background(HaloColor.canvas)
         case .page:
             let s = RoundedRectangle(cornerRadius: HaloRadius.page, style: .continuous)
-            content.background(s.fill(HaloColor.page).overlay(s.strokeBorder(HaloColor.hairline)))
+            let sh = HaloElevation.pageShadow(scheme)
+            content.background(s.fill(HaloColor.page)
+                .shadow(color: sh.color, radius: sh.radius, y: sh.y)
+                .overlay(s.strokeBorder(HaloColor.hairline, lineWidth: scheme == .dark ? 1 : 0.5)))
         case .panel:
             let s = RoundedRectangle(cornerRadius: HaloRadius.panel, style: .continuous)
-            content.background(s.fill(HaloColor.raised)
-                .overlay(s.strokeBorder(HaloColor.hairline))
-                .overlay(alignment: .top) { s.inset(by: 0.5).stroke(LinearGradient(colors: [HaloColor.bevel, .clear], startPoint: .top, endPoint: .init(x: 0.5, y: 0.08))) })
+            content.background(s.fill(HaloColor.raised).overlay(s.strokeBorder(HaloColor.hairline, lineWidth: scheme == .dark ? 1 : 0)))
         case .well:
             let s = RoundedRectangle(cornerRadius: HaloRadius.control, style: .continuous)
-            content.background(s.fill(HaloColor.well).overlay(s.strokeBorder(HaloColor.hairline)))
+            content.background(s.fill(HaloColor.well))
         }
     }
 }
 
-/// A 1px hairline rule. Prefer spacing; use rules only where structure needs saying.
+/// A hairline rule. Prefer spacing; use rules only where structure needs saying.
 struct HaloRule: View {
     var vertical = false
     var body: some View {
@@ -403,71 +352,39 @@ struct HaloRule: View {
     }
 }
 
-// MARK: - Cue mark & mode glyphs
+// MARK: - Place mark & mode glyphs
 
-/// The teleprompter cue arrow: a small gold wedge pointing at "your place". Marks the active script in the
-/// rundown, the current line in the manuscript gutter, the next step in onboarding.
+/// "Your place": a short vertical halo-gold bar (a caret, not an arrow). Marks where you left off and the
+/// selected row. Kept under the v1 name `CueMark`.
 struct CueMark: View {
     var size: CGFloat = 8
-    var color: Color = HaloColor.cue
+    var color: Color = HaloColor.halo
     var body: some View {
-        CueWedge().fill(color).frame(width: size * 0.8, height: size)
+        Capsule().fill(color).frame(width: max(2.5, size * 0.32), height: size * 1.6)
             .accessibilityHidden(true)
     }
 }
 
-private struct CueWedge: Shape {
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        let k = r.height * 0.12
-        p.move(to: CGPoint(x: r.minX, y: r.minY + k))
-        p.addQuadCurve(to: CGPoint(x: r.minX + k, y: r.minY), control: CGPoint(x: r.minX, y: r.minY))
-        p.addLine(to: CGPoint(x: r.maxX - k * 0.6, y: r.midY - k * 0.5))
-        p.addQuadCurve(to: CGPoint(x: r.maxX - k * 0.6, y: r.midY + k * 0.5), control: CGPoint(x: r.maxX + k * 0.3, y: r.midY))
-        p.addLine(to: CGPoint(x: r.minX + k, y: r.maxY))
-        p.addQuadCurve(to: CGPoint(x: r.minX, y: r.maxY - k), control: CGPoint(x: r.minX, y: r.maxY))
-        p.closeSubpath()
-        return p
-    }
-}
-
-/// Drawn glyphs for the two modes (instead of generic SF Symbols).
-/// script: three ruled lines, the last one short. points: three bullets with short rules.
+/// Mode icons are SF Symbols in v2 (one icon language, the system's).
 struct ModeGlyph: View {
-    enum Kind { case script, points }
+    enum Kind {
+        case script, points
+        var symbol: String { self == .script ? "text.alignleft" : "list.bullet" }
+    }
     var kind: Kind
     var size: CGFloat = 12
 
     var body: some View {
-        Canvas { ctx, sz in
-            let w = sz.width, h = sz.height
-            let lw = max(1.1, size * 0.11)
-            let ys = [h * 0.2, h * 0.5, h * 0.8]
-            for (i, y) in ys.enumerated() {
-                var p = Path()
-                switch kind {
-                case .script:
-                    p.move(to: CGPoint(x: lw / 2, y: y))
-                    p.addLine(to: CGPoint(x: i == 2 ? w * 0.55 : w - lw / 2, y: y))
-                    ctx.stroke(p, with: .foreground, style: StrokeStyle(lineWidth: lw, lineCap: .round))
-                case .points:
-                    let d = lw * 1.9
-                    ctx.fill(Path(ellipseIn: CGRect(x: 0, y: y - d / 2, width: d, height: d)), with: .foreground)
-                    p.move(to: CGPoint(x: d + w * 0.16, y: y))
-                    p.addLine(to: CGPoint(x: i == 1 ? w * 0.75 : w - lw / 2, y: y))
-                    ctx.stroke(p, with: .foreground, style: StrokeStyle(lineWidth: lw, lineCap: .round))
-                }
-            }
-        }
-        .frame(width: size, height: size * 0.85)
-        .accessibilityHidden(true)
+        Image(systemName: kind.symbol)
+            .font(.system(size: size, weight: .medium))
+            .accessibilityHidden(true)
     }
 }
 
-// MARK: - Meter
+// MARK: - Level meter
 
-/// LED-ladder level meter with VU ballistics. Lit segments are ink; the top two go cue gold (healthy peak);
-/// only the last one is tally red (clipping). Use for the onboarding sound check and settings mic test.
+/// Input level: a row of round dots (like the macOS Sound settings input meter). Lit dots are ink; the top
+/// two are halo gold. No red, no LED ladder. Same API as v1.
 struct HaloLevelMeter: View {
     /// 0…1.
     var level: Float
@@ -476,33 +393,29 @@ struct HaloLevelMeter: View {
 
     var body: some View {
         let lit = Int((Double(max(0, min(1, level))) * Double(segments)).rounded())
-        HStack(spacing: 2.5) {
+        let d = min(segmentSize.width, segmentSize.height)
+        HStack(spacing: d * 0.6) {
             ForEach(0..<segments, id: \.self) { i in
-                RoundedRectangle(cornerRadius: 1.2, style: .continuous)
-                    .fill(i < lit ? color(i) : HaloColor.hairline)
-                    .shadow(color: i < lit && i >= segments - 3 ? color(i).opacity(0.6) : .clear, radius: 3)
+                Capsule()
+                    .fill(i < lit ? color(i) : HaloColor.hairlineStrong)
                     .frame(width: segmentSize.width, height: segmentSize.height)
             }
         }
-        .padding(6)
-        .haloSurface(.well)
         .animation(HaloMotion.respecting(HaloMotion.ballistics), value: lit)
         .accessibilityLabel("Input level")
         .accessibilityValue("\(Int(level * 100)) percent")
     }
 
     private func color(_ i: Int) -> Color {
-        if i == segments - 1 { return HaloColor.tally }
-        if i >= segments - 3 { return HaloColor.cue }
-        return HaloColor.inkSecondary
+        i >= segments - 2 ? HaloColor.halo : HaloColor.ink
     }
 }
 
-// MARK: - Rundown row
+// MARK: - Script row (was: RundownRow)
 
-/// One script in the library, styled like a line on a broadcast rundown:
-///  `03  Q3 product update                    4:10`
-///  `    ≡ Script · 612 words                     `
+/// One script in the sidebar, Notes-style: title, then "4 min · first line of the script…".
+/// No numbering. Selected rows get a neutral fill; the gold caret appears only on the row that is live.
+/// Kept under the v1 name `RundownRow` (`index` is ignored).
 struct RundownRow: View {
     var index: Int
     var title: String
@@ -513,47 +426,42 @@ struct RundownRow: View {
     var live = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            ZStack(alignment: .leading) {
-                Text(String(format: "%02d", index))
-                    .font(HaloType.mono(11, .medium))
-                    .foregroundStyle(selected ? HaloColor.cueInk : HaloColor.inkTertiary)
-                    .opacity(live ? 0 : 1)
-                if live { TallyLight(isLive: true, size: 7).offset(x: 3, y: -1) }
-            }
-            .frame(width: 20, alignment: .leading)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title.isEmpty ? "Untitled" : title)
-                    .font(HaloType.ui(13, selected ? .semibold : .medium))
-                    .foregroundStyle(title.isEmpty ? HaloColor.inkTertiary : HaloColor.ink)
-                    .lineLimit(1)
-                HStack(spacing: 5) {
-                    ModeGlyph(kind: mode, size: 9)
-                    Text(detail).font(HaloType.ui(11))
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(title.isEmpty ? "Untitled" : title)
+                        .font(HaloType.sf(13, .semibold))
+                        .foregroundStyle(title.isEmpty ? HaloColor.inkTertiary : HaloColor.ink)
+                        .lineLimit(1)
+                    if live { TallyLight(isLive: true, size: 8) }
                 }
-                .foregroundStyle(HaloColor.inkTertiary)
+                HStack(spacing: 5) {
+                    Text(runTime).monospacedDigit()
+                    if !detail.isEmpty {
+                        Text(detail).foregroundStyle(HaloColor.inkTertiary).lineLimit(1)
+                    }
+                }
+                .font(HaloType.sf(11.5))
+                .foregroundStyle(HaloColor.inkSecondary)
             }
-            Spacer(minLength: 4)
-            Text(runTime).font(HaloType.mono(11)).foregroundStyle(HaloColor.inkSecondary)
+            Spacer(minLength: 0)
         }
-        .padding(.vertical, 8).padding(.leading, 10).padding(.trailing, 10)
+        .padding(.vertical, 7).padding(.horizontal, 10)
         .background {
             if selected {
-                RoundedRectangle(cornerRadius: HaloRadius.row, style: .continuous).fill(HaloColor.page)
-                    .overlay(RoundedRectangle(cornerRadius: HaloRadius.row, style: .continuous).strokeBorder(HaloColor.hairline))
+                RoundedRectangle(cornerRadius: HaloRadius.row, style: .continuous).fill(HaloColor.ink.opacity(0.07))
             }
-        }
-        .overlay(alignment: .leading) {
-            if selected { CueMark(size: 8).offset(x: -6) }
         }
         .contentShape(Rectangle())
     }
 }
 
-// MARK: - Stage direction (empty states)
+typealias ScriptRow = RundownRow
 
-/// Empty states are written as stage directions: an italic serif line, a slate label, and at most one action.
-/// `StageDirection(slate: "Empty stage", line: "Enter, stage left: your first script.") { Button(...) }`
+// MARK: - Empty state (was: StageDirection)
+
+/// An empty state: one plain sentence (SF Pro Semibold 17), an optional note, at most two actions.
+/// No stage-direction jokes, no slate. Kept under the v1 name; `slate` is ignored.
 struct StageDirection<Actions: View>: View {
     var slate: String
     var line: String
@@ -561,17 +469,16 @@ struct StageDirection<Actions: View>: View {
     @ViewBuilder var actions: Actions
 
     var body: some View {
-        VStack(spacing: HaloSpace.m) {
-            SlateLabel(slate)
+        VStack(spacing: HaloSpace.s) {
             Text(line)
-                .font(HaloType.display(28, italic: true)).tracking(-0.2)
+                .font(HaloType.sf(17, .semibold))
                 .foregroundStyle(HaloColor.ink)
                 .multilineTextAlignment(.center)
             if let note {
                 Text(note).haloText(.body).foregroundStyle(HaloColor.inkSecondary)
-                    .multilineTextAlignment(.center).frame(maxWidth: 360).fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.center).frame(maxWidth: 340).fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: HaloSpace.s) { actions }.padding(.top, HaloSpace.xs)
+            HStack(spacing: HaloSpace.s) { actions }.padding(.top, HaloSpace.s)
         }
         .padding(HaloSpace.xxl)
     }
@@ -583,10 +490,12 @@ extension StageDirection where Actions == EmptyView {
     }
 }
 
-// MARK: - Countdown leader
+typealias EmptyState = StageDirection
 
-/// Academy-leader countdown (the 3-2-1 before film rolls). Stateless: drive `number` and `progress`
-/// (0…1 through the current second) from a timer. For onboarding's "You're on" and optional pre-roll.
+// MARK: - Countdown
+
+/// The 3-2-1 before the prompter starts: the halo ring empties around a big number. Stateless: drive
+/// `number` and `progress` (0…1 through the current second) from a timer. Same API as v1.
 struct CountdownLeader: View {
     var number: Int
     var progress: Double
@@ -594,38 +503,18 @@ struct CountdownLeader: View {
 
     var body: some View {
         ZStack {
-            Circle().fill(HaloColor.page)
-            // Sweep.
-            SweepWedge(progress: progress).fill(HaloColor.ink.opacity(0.08))
-            // Crosshair and rings.
-            Path { p in
-                p.move(to: CGPoint(x: size / 2, y: 0)); p.addLine(to: CGPoint(x: size / 2, y: size))
-                p.move(to: CGPoint(x: 0, y: size / 2)); p.addLine(to: CGPoint(x: size, y: size / 2))
-            }
-            .stroke(HaloColor.ink.opacity(0.35), lineWidth: 1)
-            Circle().strokeBorder(HaloColor.ink.opacity(0.6), lineWidth: 1.5).padding(size * 0.08)
-            Circle().strokeBorder(HaloColor.ink.opacity(0.35), lineWidth: 1).padding(size * 0.16)
+            Circle().stroke(HaloColor.hairlineStrong, lineWidth: size * 0.022)
+            Circle().trim(from: 0, to: 1 - max(0, min(1, progress)))
+                .stroke(HaloColor.halo, style: StrokeStyle(lineWidth: size * 0.03, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .shadow(color: HaloColor.haloGlow.opacity(0.6), radius: size * 0.04)
             Text("\(number)")
-                .font(HaloType.display(size * 0.52))
+                .font(HaloType.sf(size * 0.46, .semibold, width: .expanded))
+                .monospacedDigit()
                 .foregroundStyle(HaloColor.ink)
                 .contentTransition(.numericText(countsDown: true))
-                .offset(y: size * 0.02)
         }
         .frame(width: size, height: size)
         .accessibilityLabel("\(number)")
-    }
-}
-
-private struct SweepWedge: Shape {
-    var progress: Double
-    var animatableData: Double { get { progress } set { progress = newValue } }
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        let c = CGPoint(x: r.midX, y: r.midY)
-        p.move(to: c)
-        p.addArc(center: c, radius: r.width / 2, startAngle: .degrees(-90),
-                 endAngle: .degrees(-90 + 360 * max(0, min(1, progress))), clockwise: false)
-        p.closeSubpath()
-        return p
     }
 }

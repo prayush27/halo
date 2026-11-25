@@ -3,8 +3,8 @@
 > The words you'll say are typeset like a manuscript. The app around them is built like broadcast equipment.
 > Gold marks your place. Red means you're live. Nothing else gets colour.
 
-Status: v1, 2026-11-25. Owner of this document and of `Sources/Halo/Design/**`: design.
-Renders: `docs/design/renders/` (regenerate with `Halo --design-snapshot=DIR`).
+Status: **superseded by DESIGN-v2.md** (v1, 2026-11-25). Owner of this document and of `Sources/Halo/Design/**`: design.
+Renders: `docs/design/renders/v1/` (historical; the snapshot flag now renders v2).
 
 ---
 
