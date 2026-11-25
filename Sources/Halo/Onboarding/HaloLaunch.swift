@@ -36,6 +36,7 @@ enum HaloLaunch {
         if args.contains("--report-demo") { RehearsalReportWindow.show(.sample) }
         if args.contains("--calibrate") { OverlayController.shared.beginCalibration() }
         DebugSnapshots.scheduleIfRequested()
+        SecondarySnapshots.runIfRequested()
         if args.contains("--demo") || args.contains("--demo-points") {
             let d = DemoDriver(points: args.contains("--demo-points"))
             demo = d

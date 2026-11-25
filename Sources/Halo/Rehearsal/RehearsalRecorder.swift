@@ -22,6 +22,25 @@ struct RehearsalReport: Equatable {
     var pointsCovered: Int?
     var pointsSkipped: Int?
     var pointsTotal: Int?
+    /// Text of points that were skipped (points mode).
+    var skippedPoints: [String] = []
+    /// Slate take number: how many reports this script has had, this one included.
+    var take: Int = 1
+    var date = Date()
+    /// Run time the script was estimated at (140 wpm), for "+0:19 over estimate".
+    var estimatedDuration: TimeInterval?
+}
+
+/// Counts takes per script title, the way a slate does. Only the counter is kept (UserDefaults); the stats aren't.
+enum TakeCounter {
+    private static let key = "halo.rehearsal.takes"
+    static func next(for title: String) -> Int {
+        var d = UserDefaults.standard.dictionary(forKey: key) as? [String: Int] ?? [:]
+        let n = (d[title] ?? 0) + 1
+        d[title] = n
+        UserDefaults.standard.set(d, forKey: key)
+        return n
+    }
 }
 
 /// Listens to every transcript update during a live session (via `AppModel.transcriptObservers`) and turns
@@ -93,8 +112,10 @@ final class RehearsalRecorder: ObservableObject {
         let heard = committed + segment
         let duration = max(model.elapsed, sessionTime)
         guard duration >= 5, heard.count >= 5 else { return }
-        let report = Self.makeReport(title: title, mode: mode, duration: duration, heard: heard, samples: samples,
+        var report = Self.makeReport(title: title, mode: mode, duration: duration, heard: heard, samples: samples,
                                      scriptWords: model.words, position: model.position, points: model.pointStates)
+        report.take = TakeCounter.next(for: title)
+        report.date = Date()
         lastReport = report
         if model.settings.showRehearsalReport { onReport?(report) }
     }
@@ -146,10 +167,12 @@ final class RehearsalRecorder: ObservableObject {
             for w in scriptWords where (bag[w.normalized] ?? 0) > 0 { matched += 1; bag[w.normalized]! -= 1 }
             report.adherence = Double(matched) / Double(scriptWords.count)
             report.reached = Double(min(position, scriptWords.count)) / Double(scriptWords.count)
+            report.estimatedDuration = Double(scriptWords.count) / 140 * 60
         case .points where !points.isEmpty:
             report.pointsCovered = points.filter { $0.status == .covered }.count
             report.pointsSkipped = points.filter { $0.status == .skipped }.count
             report.pointsTotal = points.count
+            report.skippedPoints = points.filter { $0.status == .skipped }.map(\.text)
         default: break
         }
         return report

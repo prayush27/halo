@@ -1,0 +1,111 @@
+import AppKit
+import SwiftUI
+
+/// `--snapshot-secondary=DIR`: renders onboarding scenes, Settings sections, rehearsal reports and the
+/// invisibility result to PNGs (real windows, drawn with `cacheDisplay`, light and dark), then quits.
+@MainActor
+enum SecondarySnapshots {
+    private struct Job { var name: String; var make: () -> NSWindow }
+
+    static func runIfRequested() {
+        guard let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--snapshot-secondary=") }) else { return }
+        let dir = URL(fileURLWithPath: String(arg.dropFirst("--snapshot-secondary=".count)), isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let only = CommandLine.arguments.first { $0.hasPrefix("--snapshot-only=") }.map { String($0.dropFirst(16)) }
+        run(jobs().filter { only == nil || $0.name.contains(only!) }, index: 0, dir: dir)
+    }
+
+    private static func run(_ jobs: [Job], index: Int, dir: URL) {
+        guard index < jobs.count else {
+            print("secondary snapshots written to \(dir.path)")
+            NSApp.terminate(nil)
+            return
+        }
+        let job = jobs[index]
+        let w = job.make()
+        w.orderFrontRegardless()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+            if let view = w.contentView?.superview ?? w.contentView,
+               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(job.name).png"))
+            }
+            w.orderOut(nil)
+            run(jobs, index: index + 1, dir: dir)
+        }
+    }
+
+    private static func appearance(_ dark: Bool) -> NSAppearance { NSAppearance(named: dark ? .darkAqua : .aqua)! }
+
+    private static func jobs() -> [Job] {
+        var j: [Job] = []
+        // Onboarding (dark only).
+        func scene(_ name: String, _ set: @escaping (ColdOpenModel) -> Void) {
+            j.append(Job(name: "onboarding-\(name)") {
+                let m = ColdOpenModel(live: false)
+                m.dropped = true
+                set(m)
+                return OnboardingWindow.makeWindow(rootView: ColdOpenView(model: m))
+            })
+        }
+        scene("sc1-cold-open") { $0.position = 3 }
+        scene("sc2-sound-check-ask") { $0.scene = .soundCheck }
+        scene("sc2-sound-check-live") { $0.scene = .soundCheck; $0.ear = .metering; $0.level = 0.62 }
+        scene("sc2-level-ok") { $0.scene = .soundCheck; $0.ear = .metering; $0.level = 0.74; $0.levelOK = true }
+        scene("sc2-denied") { $0.scene = .soundCheck; $0.ear = .denied }
+        scene("sc3-rehearsal") { $0.scene = .rehearsal; $0.ear = .following; $0.level = 0.5; $0.position = 9 }
+        scene("sc3-steady") {
+            $0.scene = .rehearsal; $0.ear = .steady(reason: "No mic, so it scrolls at a steady pace. Space nudges it along."); $0.position = 3
+        }
+        scene("sc3-done") { $0.scene = .rehearsal; $0.ear = .following; $0.position = $0.words.count }
+        scene("sc4-countdown") { $0.scene = .onAir; $0.expanded = false; $0.countdown = 2; $0.sweep = 0.38 }
+        scene("sc4-on-air") { $0.scene = .onAir; $0.expanded = false; $0.countdown = nil; $0.onAir = true }
+
+        for dark in [false, true] {
+            let tag = dark ? "dark" : "light"
+            for sec in SettingsSection.allCases where !dark || [.following, .text, .shortcuts, .privacy].contains(sec) {
+                j.append(Job(name: "settings-\(sec.rawValue)-\(tag)") {
+                    // Same window AppDelegate builds; SettingsView reshapes it itself.
+                    let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 560),
+                                     styleMask: [.titled, .closable], backing: .buffered, defer: false)
+                    w.appearance = appearance(dark)
+                    w.isReleasedWhenClosed = false
+                    w.contentView = NSHostingView(rootView: SettingsView(section: sec, previewPlaying: false)
+                        .environmentObject(AppModel.shared))
+                    return w
+                })
+            }
+            for (name, r) in [("report-take", RehearsalReport.sample), ("report-clean", RehearsalReport.sampleClean)] {
+                j.append(Job(name: "\(name)-\(tag)") {
+                    let w = RehearsalReportWindow.makeWindow()
+                    w.appearance = appearance(dark)
+                    w.haloSetContent(RehearsalReportView(report: r) {}, size: RehearsalReportWindow.size)
+                    return w
+                })
+            }
+            j.append(Job(name: "report-no-tape-\(tag)") {
+                let w = RehearsalReportWindow.makeWindow()
+                w.appearance = appearance(dark)
+                w.haloSetContent(NoTapeView {}, size: RehearsalReportWindow.size)
+                return w
+            })
+            let verdicts: [(String, InvisibilityResult.Verdict, Bool, Double, Double)] = [
+                ("hidden", .hidden, true, 0, 0.98), ("visible", .visible, false, 0.96, 0.97),
+                ("visible-on", .visible, true, 0.91, 0.97), ("permission", .permissionNeeded, true, 0, 0),
+            ]
+            for (name, v, hideOn, test, control) in verdicts where !dark || name == "hidden" || name == "visible" {
+                j.append(Job(name: "invisibility-\(name)-\(tag)") {
+                    let r = InvisibilityResult(verdict: v, testMatch: test, controlMatch: control, listedInWindowList: true,
+                                               hideSettingOn: hideOn, macOS: "26.1.0", display: "Built-in Retina Display",
+                                               date: Date(timeIntervalSince1970: 1_795_615_320), message: "")
+                    let w = InvisibilityResultWindow.makeWindow()
+                    w.appearance = appearance(dark)
+                    w.haloSetContent(InvisibilityResultView(result: r) {}
+                        .environmentObject(AppModel.shared), size: InvisibilityResultWindow.size)
+                    return w
+                })
+            }
+        }
+        return j
+    }
+}
