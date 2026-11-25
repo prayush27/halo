@@ -10,6 +10,7 @@ let package = Package(
                 swiftSettings: [.swiftLanguageMode(.v5)]),
         // The macOS app.
         .executableTarget(name: "Halo", dependencies: ["HaloCore"], path: "Sources/Halo",
+                          resources: [.copy("../../Resources/Fonts")],  // bundled OFL fonts → Halo_Halo.bundle/Fonts
                           swiftSettings: [.swiftLanguageMode(.v5)]),
         // Test runner (XCTest/Testing aren't available with Command Line Tools only).
         .executableTarget(name: "HaloChecks", dependencies: ["HaloCore"], path: "Sources/HaloChecks",

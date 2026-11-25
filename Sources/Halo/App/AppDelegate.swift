@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        HaloDesign.launch() // [Design] register bundled fonts; --design-snapshot=DIR renders the design board
         _ = OverlayController.shared
         setUpMenuBar()
         setUpMainMenu()
