@@ -16,6 +16,8 @@ struct PrompterContent {
     /// Rolling words-per-minute, nil when unknown.
     var wpm: Double?
     var followMode: FollowMode = .voice
+    /// A real live session (not a preview): the script surface reads voice activity and tracker hints.
+    var live = false
 
     var progress: Double {
         switch mode {
@@ -79,7 +81,8 @@ struct PrompterView: View {
         return PrompterContent(mode: doc.mode, body: doc.body, words: model.words, position: model.position,
                                points: model.pointStates, paused: model.isPaused, speaking: model.isSpeaking,
                                level: model.inputLevel, elapsed: model.elapsed,
-                               wpm: model.settings.showPace ? stats.liveWPM : nil, followMode: model.settings.followMode)
+                               wpm: model.settings.showPace ? stats.liveWPM : nil, followMode: model.settings.followMode,
+                               live: true)
     }
 
     private var actions: PrompterActions {
@@ -160,7 +163,9 @@ struct PrompterSurface: View {
                                                                    lineAdvance: metrics.lineAdvance,
                                                                    visibleLines: s.visibleLines, mirrored: s.mirror),
                                       position: content.position, onJump: actions.jump,
-                                      textAlpha: dimmed ? 0.08 : (content.paused ? 0.4 : 1))
+                                      textAlpha: dimmed ? 0.08 : (content.paused ? 0.4 : 1),
+                                      live: content.live,
+                                      following: content.live && !content.paused && !dimmed && content.followMode != .manual)
                     }
                 }
                 .opacity(dimmed ? 0.08 : (content.paused ? 0.4 : 1))
@@ -392,7 +397,8 @@ struct ProgressLine: View {
             }
         }
         .frame(height: 2)
-        .animation(.easeOut(duration: 0.6), value: progress)
+        // A critically damped spring retargets without restarting, so bursty updates read as one glide.
+        .animation(.spring(response: 0.9, dampingFraction: 1), value: progress)
     }
 }
 
@@ -407,6 +413,11 @@ struct PointsSurface: View {
     var actions: PrompterActions
     @State private var justCovered: [PointState] = []
     @State private var seenCovered: Set<Int> = []
+    /// Rows share geometry ids across roles (upcoming → current → just covered), so a point *moves* between
+    /// slots instead of one row vanishing while another appears.
+    @Namespace private var rows
+    /// Critically damped (no bounce): moves settle without wobble and retarget smoothly if points change mid-move.
+    private let move = Animation.spring(duration: 0.55, bounce: 0)
 
     var body: some View {
         let current = points.first { $0.status == .current }
@@ -422,6 +433,7 @@ struct PointsSurface: View {
                     Text(p.text).strikethrough(color: .white.opacity(0.35)).foregroundStyle(HaloPalette.inkTertiary).lineLimit(1)
                 }
                 .font(settings.fontStyle.swiftUIFont(size: small, weight: .medium))
+                .matchedGeometryEffect(id: p.id, in: rows, properties: .position, anchor: .leading)
                 .transition(.asymmetric(insertion: .opacity, removal: .move(edge: .top).combined(with: .opacity)))
             }
             if !skipped.isEmpty {
@@ -455,11 +467,14 @@ struct PointsSurface: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .id(current.id)
+                .matchedGeometryEffect(id: current.id, in: rows, properties: .position, anchor: .leading)
                 .contentShape(Rectangle())
                 .onTapGesture { actions.markPoint?(current.id) }
                 .help("Click to check off")
-                .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
-                                        removal: .move(edge: .top).combined(with: .opacity)))
+                .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.92, anchor: .leading))
+                                            .animation(move.delay(0.1)),
+                                        // Leave fast: the checked-off copy of this row is already sliding up.
+                                        removal: .opacity.animation(.easeOut(duration: 0.08))))
             } else if !points.isEmpty {
                 Label("Every point covered", systemImage: "checkmark.seal.fill")
                     .font(settings.fontStyle.swiftUIFont(size: settings.fontSize * 0.8))
@@ -475,13 +490,15 @@ struct PointsSurface: View {
                 .foregroundStyle(HaloPalette.inkSecondary)
                 .contentShape(Rectangle())
                 .onTapGesture { actions.focusPoint?(p.id) }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .matchedGeometryEffect(id: p.id, in: rows, properties: .position, anchor: .leading)
+                .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
+                                        removal: .opacity.animation(.easeOut(duration: 0.1))))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.top, lineAdvance * 0.2)
-        .animation(.spring(response: 0.5, dampingFraction: 0.86), value: points)
-        .animation(.spring(response: 0.5, dampingFraction: 0.86), value: justCovered.map(\.id))
+        .animation(move, value: points)
+        .animation(move, value: justCovered.map(\.id))
         .onAppear { seenCovered = Set(points.filter { $0.status == .covered }.map(\.id)) }
         .onChange(of: points) { _, new in
             let covered = new.filter { $0.status == .covered }
