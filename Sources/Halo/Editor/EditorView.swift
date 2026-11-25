@@ -23,6 +23,8 @@ struct EditorView: View {
                 ToolbarItem {
                     Button { model.newDocument() } label: { Label("New Script", systemImage: "square.and.pencil") }
                 }
+                // [Integrations] Import, Follow My Slides, Am I Hidden?
+                ToolbarItemGroup { IntegrationToolbarButtons() }
             }
         } detail: {
             if let doc = model.selectedDocument {
@@ -32,6 +34,8 @@ struct EditorView: View {
             }
         }
         .frame(minWidth: 720, minHeight: 460)
+        // [Integrations] drop files onto the window to import them as new scripts
+        .onDrop(of: [.fileURL], isTargeted: nil) { IntegrationUI.handleDrop($0) }
     }
 }
 
@@ -61,6 +65,7 @@ struct DocumentEditor: View {
                 .scrollContentBackground(.hidden)
                 .padding(10)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .textBackgroundColor)))
+            SlideSyncStatusView() // [Integrations]
             HStack {
                 Text(stats).font(.caption).foregroundStyle(.secondary)
                 Spacer()

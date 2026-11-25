@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setUpMenuBar()
         setUpMainMenu()
         showEditor()
+        HaloIntegrations.register() // [Integrations] hotkeys, CLI flags (--self-test, --integration-checks, --import)
         Integrations.didLaunch()
     }
 
@@ -70,8 +71,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Open Scripts…", action: #selector(showEditor), keyEquivalent: "")
         menu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
         menu.addItem(.separator())
+        IntegrationMenu.shared.addItems(to: menu) // [Integrations] slide sync, import, self-test, shortcuts
+        menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Halo", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        for i in menu.items where i.action != #selector(NSApplication.terminate(_:)) { i.target = self }
+        for i in menu.items where i.action != #selector(NSApplication.terminate(_:)) && i.target == nil && i.action != nil { i.target = self }
         item.menu = menu
         statusItem = item
     }
@@ -105,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.addItem(withTitle: "Minimize", action: #selector(NSWindow.miniaturize(_:)), keyEquivalent: "m")
         win.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         windowItem.submenu = win
+        IntegrationMenu.shared.installMainMenu(main) // [Integrations] File menu: Import (⌘O), slide notes, self-test
         NSApp.windowsMenu = win
         NSApp.mainMenu = main
     }
