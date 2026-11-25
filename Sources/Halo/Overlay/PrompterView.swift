@@ -1,175 +1,551 @@
 import SwiftUI
 import HaloCore
 
+/// Everything the prompter surface shows. A plain value so the same surface renders the live session, the
+/// settings preview and the calibration sample.
+struct PrompterContent {
+    var mode: PromptMode = .script
+    var body: String = ""
+    var words: [ScriptWord] = []
+    var position: Int = 0
+    var points: [PointState] = []
+    var paused = false
+    var speaking = false
+    var level: Float = 0
+    var elapsed: TimeInterval = 0
+    /// Rolling words-per-minute, nil when unknown.
+    var wpm: Double?
+    var followMode: FollowMode = .voice
+
+    var progress: Double {
+        switch mode {
+        case .script: return words.isEmpty ? 0 : Double(min(position, words.count)) / Double(words.count)
+        case .points:
+            guard !points.isEmpty else { return 0 }
+            return Double(points.filter { $0.status == .covered }.count) / Double(points.count)
+        }
+    }
+
+    static let sampleBody = """
+    Good morning, everyone. Thanks for making the time today.
+
+    [smile — slide 1]
+
+    Over the next ten minutes I'll show you what we built this quarter, what we learned along the way, and the one decision we need from you before Friday.
+    """
+
+    static func sample(position: Int = 9) -> PrompterContent {
+        let words = TextNormalizer.tokenize(sampleBody)
+        return PrompterContent(mode: .script, body: sampleBody, words: words, position: min(position, words.count),
+                               speaking: true, level: 0.4, elapsed: 74, wpm: 142)
+    }
+}
+
+/// Callbacks from the surface. All optional so previews can be inert.
+struct PrompterActions {
+    var togglePause: (() -> Void)?
+    var back: (() -> Void)?
+    var forward: (() -> Void)?
+    var restart: (() -> Void)?
+    var stop: (() -> Void)?
+    var jump: ((Int) -> Void)?
+    var markPoint: ((Int) -> Void)?
+    var focusPoint: ((Int) -> Void)?
+    static let none = PrompterActions()
+}
+
+// MARK: - Live overlay
+
 /// The prompter that hangs under the camera.
 struct PrompterView: View {
     @EnvironmentObject var model: AppModel
+    @ObservedObject private var overlay = OverlayState.shared
+    @ObservedObject private var stats = RehearsalRecorder.shared
+
+    var body: some View {
+        PrompterSurface(content: content, metrics: overlay.metrics, expanded: overlay.expanded,
+                        dimmed: overlay.calibrating, actions: actions)
+            .overlay(alignment: .top) {
+                if overlay.calibrating {
+                    CalibrationOverlay(metrics: overlay.metrics, screenName: overlay.screenName)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: overlay.calibrating)
+    }
+
+    private var content: PrompterContent {
+        guard model.isLive, let doc = model.liveDocument else { return .sample() }
+        return PrompterContent(mode: doc.mode, body: doc.body, words: model.words, position: model.position,
+                               points: model.pointStates, paused: model.isPaused, speaking: model.isSpeaking,
+                               level: model.inputLevel, elapsed: model.elapsed,
+                               wpm: model.settings.showPace ? stats.liveWPM : nil, followMode: model.settings.followMode)
+    }
+
+    private var actions: PrompterActions {
+        PrompterActions(
+            togglePause: { model.togglePause() },
+            back: { model.stepSentence(-1) },
+            forward: { model.stepSentence(1) },
+            restart: { model.restart() },
+            stop: { model.stop() },
+            jump: { model.jump(toWord: $0) },
+            markPoint: { model.markPoint($0) },
+            focusPoint: { model.focusPoint($0) })
+    }
+}
+
+// MARK: - Surface
+
+struct PrompterSurface: View {
+    var content: PrompterContent
+    var metrics: PrompterMetrics
+    var expanded: Bool
+    var dimmed = false
+    var actions: PrompterActions = .none
     @State private var hovering = false
 
+    private var s: HaloSettings { metrics.settings }
+
     var body: some View {
-        let s = model.settings
+        let full = CGSize(width: metrics.shapeWidth, height: metrics.shapeHeight)
+        let collapsed = metrics.collapsedSize
+        let size = expanded ? full : collapsed
+        let shoulder = expanded ? metrics.shoulder : (metrics.notch.width > 0 ? metrics.shoulder * 0.4 : 0)
+        let topPad: CGFloat = metrics.floating ? PrompterMetrics.shadowPad * 0.6 : 0
+
         ZStack(alignment: .top) {
-            NotchShape(cornerRadius: 18)
-                .fill(Color.black.opacity(s.backgroundOpacity))
-            VStack(spacing: 0) {
-                Color.clear.frame(height: max(model.notchHeight, 6))
+            NotchShape(shoulder: shoulder,
+                       bottomRadius: expanded ? metrics.bottomRadius : min(collapsed.height * 0.45, 12),
+                       topRadius: metrics.floating ? metrics.bottomRadius : 0)
+                .fill(Color.black.opacity(expanded ? s.backgroundOpacity : 1))
+                .overlay {
+                    // Hairline rim only on the parts that hang over content; invisible against the menu bar.
+                    NotchShape(shoulder: shoulder, bottomRadius: expanded ? metrics.bottomRadius : 8,
+                               topRadius: metrics.floating ? metrics.bottomRadius : 0)
+                        .stroke(LinearGradient(colors: [.clear, .white.opacity(0.07)], startPoint: .top, endPoint: .bottom),
+                                lineWidth: 1)
+                }
+                .frame(width: size.width + 2 * shoulder, height: size.height)
+                .shadow(color: .black.opacity(expanded ? 0.45 : 0), radius: 14, y: 6)
+
+            inner
+                .frame(width: full.width, height: full.height)
+                .opacity(expanded ? 1 : 0)
+                .blur(radius: expanded ? 0 : 10)
+                .scaleEffect(expanded ? 1 : 0.9, anchor: .top)
+                .animation(expanded ? .easeOut(duration: 0.32).delay(0.1) : .easeIn(duration: 0.14), value: expanded)
+        }
+        .padding(.top, topPad)
+        .frame(width: metrics.panelSize.width, height: metrics.panelSize.height, alignment: .top)
+        .onHover { h in withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { hovering = h } }
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var inner: some View {
+        VStack(spacing: 0) {
+            EarsBar(content: content, metrics: metrics, hovering: hovering && !dimmed, actions: actions)
+                .frame(height: metrics.topBand)
+                .padding(.horizontal, max(14, metrics.horizontalInset - 6))
+            Spacer(minLength: 0).frame(height: 4)
+            ZStack {
                 Group {
-                    if model.liveDocument?.mode == .points {
-                        PointsPrompter()
+                    if content.mode == .points {
+                        PointsSurface(points: content.points, settings: s, lineAdvance: metrics.lineAdvance, actions: actions)
+                            .scaleEffect(x: s.mirror ? -1 : 1, y: 1)
+                            .mask(fadeMask)
                     } else {
-                        ScriptPrompter()
+                        ScriptSurface(config: ScriptSurfaceConfig(body: content.body, words: content.words,
+                                                                   style: s.fontStyle, fontSize: s.fontSize,
+                                                                   lineAdvance: metrics.lineAdvance,
+                                                                   visibleLines: s.visibleLines, mirrored: s.mirror),
+                                      position: content.position, onJump: actions.jump,
+                                      textAlpha: dimmed ? 0.08 : (content.paused ? 0.4 : 1))
                     }
                 }
-                .scaleEffect(x: s.mirror ? -1 : 1, y: 1)
-                .padding(.horizontal, 22)
-                .padding(.bottom, 10)
+                .opacity(dimmed ? 0.08 : (content.paused ? 0.4 : 1))
+                .blur(radius: content.paused ? 0.6 : 0)
+                .animation(.easeInOut(duration: 0.25), value: content.paused)
+
+                if content.paused && !dimmed {
+                    PausedChip(action: actions.togglePause).transition(.scale(scale: 0.9).combined(with: .opacity))
+                }
             }
-            if hovering { ControlStrip().padding(.top, max(model.notchHeight, 6) + 2).transition(.opacity) }
+            .frame(height: metrics.textHeight)
+            .padding(.horizontal, metrics.horizontalInset)
+            .clipped()
+            Spacer(minLength: 0)
+            ProgressLine(progress: content.progress, paused: content.paused)
+                .padding(.horizontal, metrics.bottomRadius + 4)
+                .padding(.bottom, 6)
         }
-        .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hovering = h } }
+    }
+
+    /// Spoken lines dissolve upward into the notch; the last line softens at the bottom edge.
+    private var fadeMask: some View {
+        let h = max(1, metrics.textHeight)
+        let top = min(0.45, metrics.lineAdvance * 0.62 / h)
+        let bottom = min(0.25, metrics.lineAdvance * 0.3 / h)
+        return LinearGradient(stops: [
+            .init(color: .clear, location: 0),
+            .init(color: .black.opacity(0.55), location: top * 0.55),
+            .init(color: .black, location: top),
+            .init(color: .black, location: 1 - bottom),
+            .init(color: .black.opacity(0.4), location: 1),
+        ], startPoint: .top, endPoint: .bottom)
     }
 }
 
-/// Script mode: spoken words dim, the next word glows, upcoming text is bright. The current sentence stays
-/// near the top so your eyes barely move.
-struct ScriptPrompter: View {
-    @EnvironmentObject var model: AppModel
+// MARK: - Ears (status left/right of the notch; controls on hover)
+
+struct EarsBar: View {
+    var content: PrompterContent
+    var metrics: PrompterMetrics
+    var hovering: Bool
+    var actions: PrompterActions
 
     var body: some View {
-        let s = model.settings
-        let sentences = Dictionary(grouping: model.words.indices, by: { model.words[$0].sentence })
-            .sorted { $0.key < $1.key }
-        let currentSentence = model.position < model.words.count ? model.words[model.position].sentence : (sentences.last?.key ?? 0)
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: s.fontSize * 0.35) {
-                    ForEach(sentences, id: \.key) { sentence, idxs in
-                        Text(attributed(idxs))
-                            .font(.system(size: s.fontSize, weight: .semibold, design: .rounded))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .id(sentence)
-                            .onTapGesture { if let first = idxs.first { model.jump(toWord: first) } }
+        HStack(spacing: 0) {
+            ZStack(alignment: .leading) {
+                if hovering {
+                    HStack(spacing: 2) {
+                        EarButton(symbol: "backward.fill", help: "Back a sentence", action: actions.back)
+                        EarButton(symbol: content.paused ? "play.fill" : "pause.fill",
+                                  help: content.paused ? "Resume" : "Pause", prominent: true, action: actions.togglePause)
+                        EarButton(symbol: "forward.fill", help: "Next sentence", action: actions.forward)
                     }
-                    Color.clear.frame(height: s.fontSize * CGFloat(s.visibleLines))
+                    .transition(.opacity.combined(with: .offset(y: -4)))
+                } else {
+                    StatusPill(content: content).transition(.opacity.combined(with: .offset(y: 4)))
                 }
             }
-            .onChange(of: currentSentence) { _, new in
-                withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(new, anchor: .top) }
-            }
-        }
-    }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-    private func attributed(_ idxs: [Int]) -> AttributedString {
-        var out = AttributedString()
-        for (n, i) in idxs.enumerated() {
-            var w = AttributedString(model.words[i].display + (n == idxs.count - 1 ? "" : " "))
-            if i < model.position {
-                w.foregroundColor = .white.opacity(0.35)
-            } else if i == model.position {
-                w.foregroundColor = Color(red: 1.0, green: 0.84, blue: 0.35)
-            } else {
-                w.foregroundColor = .white
+            Color.clear.frame(width: metrics.notch.width > 0 ? metrics.notch.width + 8 : 12)
+
+            ZStack(alignment: .trailing) {
+                if hovering {
+                    HStack(spacing: 2) {
+                        EarButton(symbol: "arrow.counterclockwise", help: "Start over", action: actions.restart)
+                        EarButton(symbol: "xmark", help: "Stop", action: actions.stop)
+                    }
+                    .transition(.opacity.combined(with: .offset(y: -4)))
+                } else {
+                    PaceAndTimer(content: content, showTimer: metrics.settings.showTimer)
+                        .transition(.opacity.combined(with: .offset(y: 4)))
+                }
             }
-            out += w
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        return out
+        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+        .foregroundStyle(HaloPalette.inkSecondary)
+        .padding(.top, metrics.notch.height > 0 ? 0 : 3)
     }
 }
 
-/// Points mode: the current point is big; covered points check off; skipped points stay amber.
-struct PointsPrompter: View {
-    @EnvironmentObject var model: AppModel
+struct EarButton: View {
+    var symbol: String
+    var help: String
+    var prominent = false
+    var action: (() -> Void)?
+    @State private var over = false
 
     var body: some View {
-        let s = model.settings
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(model.pointStates) { p in
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Image(systemName: icon(p.status))
-                                .foregroundStyle(color(p.status))
-                            Text(p.text)
-                                .font(.system(size: p.status == .current ? s.fontSize : s.fontSize * 0.72,
-                                              weight: p.status == .current ? .semibold : .regular, design: .rounded))
-                                .foregroundStyle(p.status == .covered ? .white.opacity(0.35) : .white)
-                                .strikethrough(p.status == .covered, color: .white.opacity(0.3))
-                        }
-                        .id(p.id)
-                        .contentShape(Rectangle())
-                        .onTapGesture { p.status == .covered ? model.focusPoint(p.id) : model.markPoint(p.id) }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .onChange(of: model.pointStates.first { $0.status == .current }?.id) { _, id in
-                if let id { withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .top) } }
-            }
-        }
-    }
-
-    private func icon(_ s: PointStatus) -> String {
-        switch s {
-        case .covered: "checkmark.circle.fill"
-        case .current: "circle.inset.filled"
-        case .skipped: "exclamationmark.circle"
-        case .upcoming: "circle"
-        }
-    }
-
-    private func color(_ s: PointStatus) -> Color {
-        switch s {
-        case .covered: .green.opacity(0.7)
-        case .current: Color(red: 1.0, green: 0.84, blue: 0.35)
-        case .skipped: .orange
-        case .upcoming: .white.opacity(0.4)
-        }
-    }
-}
-
-/// Small controls shown on hover.
-struct ControlStrip: View {
-    @EnvironmentObject var model: AppModel
-
-    var body: some View {
-        HStack(spacing: 14) {
-            Button { model.togglePause() } label: { Image(systemName: model.isPaused ? "play.fill" : "pause.fill") }
-            Button { model.stepSentence(-1) } label: { Image(systemName: "backward.fill") }
-            Button { model.stepSentence(1) } label: { Image(systemName: "forward.fill") }
-            Button { model.restart() } label: { Image(systemName: "arrow.counterclockwise") }
-            if model.settings.showTimer {
-                Text(Duration.seconds(model.elapsed).formatted(.time(pattern: .minuteSecond)))
-                    .monospacedDigit()
-            }
-            Circle().fill(model.isSpeaking ? Color.green : Color.white.opacity(0.25)).frame(width: 7, height: 7)
-            Button { model.stop() } label: { Image(systemName: "xmark") }
+        Button { action?() } label: {
+            Image(systemName: symbol)
+                .font(.system(size: prominent ? 12 : 10.5, weight: .bold))
+                .foregroundStyle(prominent ? Color.black : .white.opacity(over ? 1 : 0.8))
+                .frame(width: 24, height: 20)
+                .background(Capsule().fill(prominent ? HaloPalette.accent : .white.opacity(over ? 0.16 : 0.0)))
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .font(.system(size: 12, weight: .semibold))
-        .foregroundStyle(.white.opacity(0.85))
-        .padding(.horizontal, 12).padding(.vertical, 5)
-        .background(Capsule().fill(.black.opacity(0.85)))
-        .overlay(Capsule().stroke(.white.opacity(0.15)))
+        .help(help)
+        .onHover { over = $0 }
+        .animation(.easeOut(duration: 0.12), value: over)
     }
 }
 
-/// Flat top (flush with the screen edge / notch), rounded bottom corners, with small concave "shoulders"
-/// at the top so it reads as part of the notch.
-struct NotchShape: Shape {
-    var cornerRadius: CGFloat
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        let c = cornerRadius
-        let sh: CGFloat = 8
-        p.move(to: CGPoint(x: r.minX, y: r.minY))
-        p.addQuadCurve(to: CGPoint(x: r.minX + sh, y: r.minY + sh), control: CGPoint(x: r.minX + sh, y: r.minY))
-        p.addLine(to: CGPoint(x: r.minX + sh, y: r.maxY - c))
-        p.addQuadCurve(to: CGPoint(x: r.minX + sh + c, y: r.maxY), control: CGPoint(x: r.minX + sh, y: r.maxY))
-        p.addLine(to: CGPoint(x: r.maxX - sh - c, y: r.maxY))
-        p.addQuadCurve(to: CGPoint(x: r.maxX - sh, y: r.maxY - c), control: CGPoint(x: r.maxX - sh, y: r.maxY))
-        p.addLine(to: CGPoint(x: r.maxX - sh, y: r.minY + sh))
-        p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.minY), control: CGPoint(x: r.maxX - sh, y: r.minY))
-        p.closeSubpath()
-        return p
+/// Left ear: what Halo is doing right now.
+struct StatusPill: View {
+    var content: PrompterContent
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if content.paused {
+                Image(systemName: "pause.fill").font(.system(size: 9, weight: .heavy))
+                Text("Paused")
+            } else {
+                switch content.followMode {
+                case .manual:
+                    Image(systemName: "hand.point.up.left.fill").font(.system(size: 9.5))
+                    Text("Manual")
+                case .voice, .autoScroll:
+                    LevelBars(level: content.level, active: content.speaking)
+                    if content.mode == .points {
+                        let done = content.points.filter { $0.status == .covered }.count
+                        Text("\(done)/\(content.points.count)").monospacedDigit()
+                    }
+                }
+            }
+        }
+        .foregroundStyle(content.paused ? HaloPalette.amber : HaloPalette.inkSecondary)
+        .animation(.easeInOut(duration: 0.2), value: content.paused)
+    }
+}
+
+/// A tiny five-bar live meter. Glows in the halo accent while you're speaking.
+struct LevelBars: View {
+    var level: Float
+    var active: Bool
+    private let weights: [CGFloat] = [0.55, 0.85, 1.0, 0.75, 0.5]
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 2) {
+            ForEach(weights.indices, id: \.self) { i in
+                Capsule()
+                    .fill(active ? HaloPalette.accent : Color.white.opacity(0.35))
+                    .frame(width: 2.5, height: barHeight(i))
+            }
+        }
+        .frame(height: 13)
+        .animation(.spring(response: 0.18, dampingFraction: 0.7), value: level)
+        .animation(.easeOut(duration: 0.25), value: active)
+    }
+
+    private func barHeight(_ i: Int) -> CGFloat {
+        let l = CGFloat(max(0, min(1, level * 2.2)))
+        return 4 + (active ? l : l * 0.3) * 9 * weights[i]
+    }
+}
+
+/// Right ear: pace hint and timer.
+struct PaceAndTimer: View {
+    var content: PrompterContent
+    var showTimer: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let wpm = content.wpm, wpm > 20, !content.paused {
+                let pace = Pace(wpm: wpm)
+                HStack(spacing: 3) {
+                    if let symbol = pace.symbol {
+                        Image(systemName: symbol).font(.system(size: 9.5, weight: .bold))
+                    }
+                    Text("\(Int(wpm.rounded()))").monospacedDigit()
+                    Text("wpm").foregroundStyle(HaloPalette.inkTertiary).font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                }
+                .foregroundStyle(pace.color)
+                .help(pace.help)
+            }
+            if showTimer {
+                Text(Duration.seconds(content.elapsed).formatted(.time(pattern: .minuteSecond)))
+                    .monospacedDigit()
+                    .foregroundStyle(HaloPalette.ink.opacity(0.78))
+            }
+        }
+    }
+}
+
+/// Speaking pace bands (conversational presenting sits around 120–160 wpm).
+struct Pace {
+    var wpm: Double
+    var isFast: Bool { wpm > 175 }
+    var isSlow: Bool { wpm < 100 }
+    var symbol: String? { isFast ? "hare.fill" : (isSlow ? "tortoise.fill" : nil) }
+    var color: Color { isFast || isSlow ? HaloPalette.amber : HaloPalette.inkSecondary }
+    var help: String { isFast ? "A little fast — breathe" : (isSlow ? "A little slow" : "Good pace") }
+}
+
+struct PausedChip: View {
+    var action: (() -> Void)?
+    var body: some View {
+        Button { action?() } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "play.fill").font(.system(size: 11, weight: .bold))
+                Text("Paused — tap to resume")
+            }
+            .font(.system(size: 13, weight: .semibold, design: .rounded))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(Capsule().fill(Color(white: 0.13)))
+            .overlay(Capsule().strokeBorder(HaloPalette.amber.opacity(0.6), lineWidth: 1))
+            .shadow(color: .black.opacity(0.6), radius: 10)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct ProgressLine: View {
+    var progress: Double
+    var paused: Bool
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.08))
+                Capsule()
+                    .fill(paused ? AnyShapeStyle(HaloPalette.amber.opacity(0.8))
+                                 : AnyShapeStyle(LinearGradient(colors: [HaloPalette.accent.opacity(0.55), HaloPalette.accent],
+                                                                startPoint: .leading, endPoint: .trailing)))
+                    .frame(width: max(2, g.size.width * progress))
+                    .shadow(color: HaloPalette.accent.opacity(paused ? 0 : 0.5), radius: 3)
+            }
+        }
+        .frame(height: 2)
+        .animation(.easeOut(duration: 0.6), value: progress)
+    }
+}
+
+// MARK: - Points mode
+
+/// Points mode: the current point is large; just-covered points tick and float away; skipped points stay as
+/// amber reminders; the next couple are previewed small.
+struct PointsSurface: View {
+    var points: [PointState]
+    var settings: HaloSettings
+    var lineAdvance: CGFloat
+    var actions: PrompterActions
+    @State private var justCovered: [PointState] = []
+    @State private var seenCovered: Set<Int> = []
+
+    var body: some View {
+        let current = points.first { $0.status == .current }
+        let skipped = points.filter { $0.status == .skipped }
+        let upcoming = points.filter { $0.status == .upcoming }
+        let small = max(12, settings.fontSize * 0.62)
+
+        VStack(alignment: .leading, spacing: lineAdvance * 0.18) {
+            ForEach(justCovered) { p in
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(HaloPalette.mint)
+                        .symbolEffect(.bounce, value: p.id)
+                    Text(p.text).strikethrough(color: .white.opacity(0.35)).foregroundStyle(HaloPalette.inkTertiary).lineLimit(1)
+                }
+                .font(settings.fontStyle.swiftUIFont(size: small, weight: .medium))
+                .transition(.asymmetric(insertion: .opacity, removal: .move(edge: .top).combined(with: .opacity)))
+            }
+            if !skipped.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(skipped.prefix(3)) { p in
+                        Button { actions.focusPoint?(p.id) } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.uturn.backward").font(.system(size: small * 0.62, weight: .bold))
+                                Text(p.text).lineLimit(1)
+                            }
+                            .font(settings.fontStyle.swiftUIFont(size: small * 0.82, weight: .semibold))
+                            .foregroundStyle(HaloPalette.amber)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Capsule().fill(HaloPalette.amber.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Skipped — click to go back to it")
+                    }
+                }
+                .transition(.opacity)
+            }
+            if let current {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Circle().fill(HaloPalette.accent).frame(width: 8, height: 8)
+                        .shadow(color: HaloPalette.accent.opacity(0.8), radius: 4)
+                        .alignmentGuide(.firstTextBaseline) { d in d[.bottom] + settings.fontSize * 0.08 }
+                    Text(current.text)
+                        .font(settings.fontStyle.swiftUIFont(size: settings.fontSize))
+                        .foregroundStyle(.white)
+                        .lineLimit(max(1, settings.visibleLines - 1))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .id(current.id)
+                .contentShape(Rectangle())
+                .onTapGesture { actions.markPoint?(current.id) }
+                .help("Click to check off")
+                .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
+                                        removal: .move(edge: .top).combined(with: .opacity)))
+            } else if !points.isEmpty {
+                Label("Every point covered", systemImage: "checkmark.seal.fill")
+                    .font(settings.fontStyle.swiftUIFont(size: settings.fontSize * 0.8))
+                    .foregroundStyle(HaloPalette.mint)
+                    .transition(.scale.combined(with: .opacity))
+            }
+            ForEach(upcoming.prefix(max(1, settings.visibleLines - 1))) { p in
+                HStack(spacing: 10) {
+                    Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1.2).frame(width: 8, height: 8)
+                    Text(p.text).lineLimit(1)
+                }
+                .font(settings.fontStyle.swiftUIFont(size: small, weight: .medium))
+                .foregroundStyle(HaloPalette.inkSecondary)
+                .contentShape(Rectangle())
+                .onTapGesture { actions.focusPoint?(p.id) }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.top, lineAdvance * 0.2)
+        .animation(.spring(response: 0.5, dampingFraction: 0.86), value: points)
+        .animation(.spring(response: 0.5, dampingFraction: 0.86), value: justCovered.map(\.id))
+        .onAppear { seenCovered = Set(points.filter { $0.status == .covered }.map(\.id)) }
+        .onChange(of: points) { _, new in
+            let covered = new.filter { $0.status == .covered }
+            let fresh = covered.filter { !seenCovered.contains($0.id) }
+            seenCovered = Set(covered.map(\.id))
+            guard !fresh.isEmpty else { return }
+            justCovered.append(contentsOf: fresh)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
+                justCovered.removeAll { p in fresh.contains { $0.id == p.id } }
+            }
+        }
+    }
+}
+
+// MARK: - Calibration
+
+/// Drag-to-place: a crosshair marks where the camera should be; drag anywhere to move.
+struct CalibrationOverlay: View {
+    var metrics: PrompterMetrics
+    var screenName: String
+    @State private var pulse = false
+
+    var body: some View {
+        let topPad: CGFloat = metrics.floating ? PrompterMetrics.shadowPad * 0.6 : 0
+        VStack(spacing: 8) {
+            ZStack {
+                Circle().stroke(HaloPalette.accent.opacity(0.5), lineWidth: 1.5)
+                    .frame(width: 30, height: 30).scaleEffect(pulse ? 1.25 : 0.85).opacity(pulse ? 0 : 1)
+                Image(systemName: "scope").font(.system(size: 18, weight: .semibold)).foregroundStyle(HaloPalette.accent)
+            }
+            .frame(height: 30)
+            .padding(.top, metrics.notch.height > 0 ? metrics.notch.height + 2 : 4)
+            Text("Drag so the crosshair sits right under your camera")
+                .font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(.white)
+            Text(screenName).font(.system(size: 11, weight: .medium, design: .rounded)).foregroundStyle(HaloPalette.inkTertiary)
+            Spacer(minLength: 0)
+            HStack(spacing: 8) {
+                Button("Reset") { OverlayController.shared.resetCalibration() }
+                    .buttonStyle(CalibrationButtonStyle(prominent: false))
+                Button("Cancel") { OverlayController.shared.endCalibration(save: false) }
+                    .buttonStyle(CalibrationButtonStyle(prominent: false))
+                Button("Done") { OverlayController.shared.endCalibration(save: true) }
+                    .buttonStyle(CalibrationButtonStyle(prominent: true))
+            }
+            .padding(.bottom, 14)
+        }
+        .frame(width: metrics.shapeWidth, height: metrics.shapeHeight)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .onChanged { _ in OverlayController.shared.calibrationDragChanged() }
+            .onEnded { _ in OverlayController.shared.calibrationDragEnded() })
+        .padding(.top, topPad)
+        .onAppear { withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) { pulse = true } }
+    }
+}
+
+struct CalibrationButtonStyle: ButtonStyle {
+    var prominent: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .foregroundStyle(prominent ? .black : .white)
+            .padding(.horizontal, 14).padding(.vertical, 6)
+            .background(Capsule().fill(prominent ? HaloPalette.accent : Color.white.opacity(configuration.isPressed ? 0.25 : 0.14)))
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
     }
 }

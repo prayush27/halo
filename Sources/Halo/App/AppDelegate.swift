@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showEditor()
         HaloIntegrations.register() // [Integrations] hotkeys, CLI flags (--self-test, --integration-checks, --import)
         Integrations.didLaunch()
+        HaloLaunch.didFinishLaunching()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -65,7 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setUpMenuBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "circle.dashed", accessibilityDescription: "Halo")
+        item.button?.image = HaloBrand.menuBarImage()
         let menu = NSMenu()
         menu.addItem(withTitle: "Start / Stop Prompter", action: #selector(toggleLive), keyEquivalent: "")
         menu.addItem(withTitle: "Open Scripts…", action: #selector(showEditor), keyEquivalent: "")
