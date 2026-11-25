@@ -180,7 +180,8 @@ final class AppModel: ObservableObject {
     private func startListening() {
         speech.onTranscript = { [weak self] u in self?.handle(u) }
         speech.onLevel = { [weak self] l in self?.handleLevel(l) }
-        speech.onError = { [weak self] msg in self?.statusMessage = msg }
+        speech.onError = { [weak self] msg in self?.statusMessage = msg.isEmpty ? nil : msg } // [Speech] "" clears a status
+        speech.setVocabulary(SpeechVocabulary.candidates(from: liveDocument?.body ?? "")) // [Speech] bias recognition to script names/jargon
         Task {
             do { try await speech.start(localeIdentifier: settings.localeIdentifier) }
             catch { statusMessage = error.localizedDescription }
