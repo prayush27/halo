@@ -18,6 +18,24 @@ enum FollowMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// Typeface family for the prompter text.
+enum PrompterFontStyle: String, Codable, CaseIterable, Identifiable {
+    /// SF Pro Rounded — friendly, compact, the default.
+    case rounded
+    /// New York — bookish, good for long-form reading.
+    case serif
+    /// Verdana with generous tracking — wide, open letterforms that help dyslexic readers.
+    case legible
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .rounded: "Rounded"
+        case .serif: "Serif"
+        case .legible: "High legibility"
+        }
+    }
+}
+
 /// Per-display placement of the prompter (for external webcams / Continuity Camera / no-notch screens).
 struct Placement: Codable, Equatable {
     /// Horizontal center offset in points from the screen's horizontal center (or notch center).
@@ -33,6 +51,7 @@ struct HaloSettings: Codable, Equatable {
     var visibleLines: Int = 3
     var backgroundOpacity: Double = 1.0
     var mirror = false
+    /// Legacy flag, kept in sync with `fontStyle == .legible`.
     var useDyslexiaFriendlyFont = false
     var hideFromScreenShare = true
     var showTimer = true
@@ -45,6 +64,46 @@ struct HaloSettings: Codable, Equatable {
     var placements: [String: Placement] = [:]
     /// Pause tracking after this many seconds of silence (auto-scroll mode).
     var silenceHold: Double = 0.6
+    /// Prompter typeface.
+    var fontStyle: PrompterFontStyle = .rounded
+    /// Show live words-per-minute pace hint in the prompter.
+    var showPace = true
+    /// Show the rehearsal report window when a session ends.
+    var showRehearsalReport = true
 
     static let `default` = HaloSettings()
+}
+
+// Tolerant decoding: a key missing from settings.json (for example, a field added in a newer build) keeps
+// its default instead of failing the whole decode and resetting every setting.
+// NOTE for anyone adding a field above: add one matching `pick` line here.
+extension HaloSettings {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        var s = HaloSettings()
+        func pick<T: Decodable>(_ key: CodingKeys, _ path: WritableKeyPath<HaloSettings, T>) {
+            if let v = try? c.decodeIfPresent(T.self, forKey: key) { s[keyPath: path] = v }
+        }
+        pick(.followMode, \.followMode)
+        pick(.fontSize, \.fontSize)
+        pick(.width, \.width)
+        pick(.visibleLines, \.visibleLines)
+        pick(.backgroundOpacity, \.backgroundOpacity)
+        pick(.mirror, \.mirror)
+        pick(.useDyslexiaFriendlyFont, \.useDyslexiaFriendlyFont)
+        pick(.hideFromScreenShare, \.hideFromScreenShare)
+        pick(.showTimer, \.showTimer)
+        pick(.autoScrollWPM, \.autoScrollWPM)
+        if let v = try? c.decodeIfPresent(String.self, forKey: .localeIdentifier) { s.localeIdentifier = v }
+        if let v = try? c.decodeIfPresent(UInt32.self, forKey: .displayID) { s.displayID = v }
+        pick(.placements, \.placements)
+        pick(.silenceHold, \.silenceHold)
+        pick(.fontStyle, \.fontStyle)
+        pick(.showPace, \.showPace)
+        pick(.showRehearsalReport, \.showRehearsalReport)
+        if s.useDyslexiaFriendlyFont, (try? c.decodeIfPresent(PrompterFontStyle.self, forKey: .fontStyle)) == nil {
+            s.fontStyle = .legible
+        }
+        self = s
+    }
 }
