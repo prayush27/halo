@@ -143,28 +143,11 @@ enum InvisibilityCheck {
         return result
     }
 
-    /// Runs the test and shows the result in an alert.
+    /// Runs the test and shows the result in a test-card window (InvisibilityResultView.swift).
     static func runAndPresent() {
         Task { @MainActor in
             let r = await run()
-            let alert = NSAlert()
-            alert.alertStyle = r.verdict == .hidden ? .informational : .warning
-            alert.messageText = r.headline
-            alert.informativeText = r.message + "\n\n" + r.guidance.map { "• " + $0 }.joined(separator: "\n\n")
-            alert.addButton(withTitle: "OK")
-            alert.addButton(withTitle: "Copy Report")
-            if r.verdict == .permissionNeeded { alert.addButton(withTitle: "Open System Settings") }
-            NSApp.activate()
-            switch alert.runModal() {
-            case .alertSecondButtonReturn:
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(r.report + "\n\n" + r.matrixRow, forType: .string)
-            case .alertThirdButtonReturn:
-                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-                    NSWorkspace.shared.open(url)
-                }
-            default: break
-            }
+            InvisibilityResultWindow.show(r)
         }
     }
 
