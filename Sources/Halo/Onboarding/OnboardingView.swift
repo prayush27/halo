@@ -4,30 +4,30 @@ import Carbon.HIToolbox
 import SwiftUI
 import HaloCore
 
-// Onboarding: "Cold open". Four scenes in one dark window, each marked with a film slate. The prompter hangs
-// from the top edge of the window (as it hangs from the notch) and is the illustration in every scene.
-//   SC 1  Cold open    the prompter drops in, the gold word shows you your place
-//   SC 2  Sound check  mic permission in context + a live VU-ballistic meter from the real mic
-//   SC 3  Rehearsal    read three lines; the gold word follows your voice (real speech engine + ScriptTracker)
-//   SC 4  You're on    3-2-1 leader, the tally lamp lights
-// ⎋ skips at any time, ↩ takes the obvious next step, ⌘[ goes back, Space nudges in steady-scroll fallback.
+// Onboarding (DESIGN-v2 §7.5). One 780×480 window, four short steps. The real prompter hangs from the top
+// centre of the window, exactly as it hangs from the notch, and is the illustration in every step:
+//   1  Intro       the gold word walks the first line on its own
+//   2  Microphone  permission in context, then a live dot meter from the real mic
+//   3  Try it      read the sample out loud; the gold word follows your voice (real speech engine + ScriptTracker)
+//   4  Hidden      the invisibility check runs inline; the prompter folds back into the notch and the ring lights
+// ⎋ skips at any time, ↩ takes the obvious next step, ⌘[ goes back, Space nudges in the steady-pace fallback.
 
 @MainActor
 enum OnboardingWindow {
     private static var window: NSWindow?
-    private static var model: ColdOpenModel?
+    private static var model: OnboardingModel?
     private static var keyMonitor: Any?
     private static let delegate = WindowDelegate()
     static let doneKey = "halo.onboarding.done"
     static var isDone: Bool { UserDefaults.standard.bool(forKey: doneKey) }
-    static let size = CGSize(width: 560, height: 520)
+    static let size = CGSize(width: 780, height: 480)
 
     static func show() {
         if window == nil {
-            let m = ColdOpenModel(live: true)
-            m.onFinish = { choice in finish(choice) }
+            let m = OnboardingModel(live: true)
+            m.onFinish = { finish() }
             model = m
-            let w = makeWindow(rootView: ColdOpenView(model: m))
+            let w = makeWindow(rootView: OnboardingView(model: m))
             w.delegate = delegate
             window = w
             installKeys()
@@ -40,18 +40,15 @@ enum OnboardingWindow {
     /// Shared with the snapshot renderer so pictures match the real window exactly.
     static func makeWindow<V: View>(rootView: V) -> NSWindow {
         let w = NSWindow(contentRect: NSRect(origin: .zero, size: size),
-                         styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+                         styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
-        w.title = "Welcome to Halo"
+        w.title = "Halo"
         w.isMovableByWindowBackground = true
         w.isReleasedWhenClosed = false
-        // DESIGN.md §12.3: dark-only windows set both the AppKit appearance and the SwiftUI scheme.
-        w.appearance = NSAppearance(named: .darkAqua)
-        w.backgroundColor = NSColor(hex: 0x0F0E0C)
-        for b in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] { w.standardWindowButton(b)?.isHidden = true }
-        w.haloSetContent(rootView.environment(\.colorScheme, .dark), size: size)
-        w.haloFit(size)
+        w.backgroundColor = HaloColor.canvasNS
+        w.standardWindowButton(.zoomButton)?.isEnabled = false
+        w.haloSetContent(rootView, size: size)
         w.center()
         return w
     }
@@ -71,21 +68,11 @@ enum OnboardingWindow {
         }
     }
 
-    static func finish(_ choice: ColdOpenModel.Exit) {
+    static func finish() {
         UserDefaults.standard.set(true, forKey: doneKey)
         teardown()
         window?.close()
-        let app = AppModel.shared
-        switch choice {
-        case .newScript:
-            app.newDocument(title: "", body: "")
-            (NSApp.delegate as? AppDelegate)?.showEditor()
-        case .welcome:
-            if let welcome = app.documents.first(where: { $0.title == ScriptDocument.welcome.title }) { app.selectedID = welcome.id }
-            (NSApp.delegate as? AppDelegate)?.showEditor()
-        case .skipped:
-            (NSApp.delegate as? AppDelegate)?.showEditor()
-        }
+        (NSApp.delegate as? AppDelegate)?.showEditor()
     }
 
     fileprivate static func teardown() {
@@ -110,19 +97,10 @@ enum OnboardingWindow {
 // MARK: - Model
 
 @MainActor
-final class ColdOpenModel: ObservableObject {
-    enum Scene: Int, CaseIterable {
-        case coldOpen = 1, soundCheck, rehearsal, onAir
-        var name: String {
-            switch self {
-            case .coldOpen: "Cold open"
-            case .soundCheck: "Sound check"
-            case .rehearsal: "Rehearsal"
-            case .onAir: "You're on"
-            }
-        }
+final class OnboardingModel: ObservableObject {
+    enum Step: Int, CaseIterable {
+        case intro, microphone, tryIt, hidden
     }
-    enum Exit { case newScript, welcome, skipped }
     enum Ear: Equatable {
         /// Mic not asked yet.
         case idle
@@ -134,18 +112,24 @@ final class ColdOpenModel: ObservableObject {
         case warming
         /// Speech engine following you.
         case following
-        /// No mic or no speech: steady scroll + Space.
+        /// No mic or no speech: steady pace + Space.
         case steady(reason: String)
         case denied
     }
+    enum Check: Equatable {
+        /// Not run: Screen Recording permission hasn't been given yet, so we ask before running.
+        case notRun
+        case running
+        case done(InvisibilityResult.Verdict, hideOn: Bool)
+    }
 
-    /// The three lines you read in SC 3. One per paragraph so each line is its own block on the prompter.
+    /// The sample you read in step 3. One line per paragraph so each is its own block on the prompter.
     static let lines = ["Thanks for having me tonight.",
                         "I'm reading this, and you'd never know.",
                         "Halo keeps my place while I look at you."]
     static let script = lines.joined(separator: "\n\n")
 
-    @Published var scene: Scene = .coldOpen
+    @Published var step: Step = .intro
     @Published var forward = true
     @Published var dropped = false
     @Published var expanded = true
@@ -153,16 +137,15 @@ final class ColdOpenModel: ObservableObject {
     @Published var level: Float = 0
     @Published var levelOK = false
     @Published var position = 0
+    @Published var elapsed: TimeInterval = 0
     @Published var status: String?
-    @Published var countdown: Int? = nil
-    @Published var sweep: Double = 0
-    @Published var onAir = false
+    @Published var check: Check = .notRun
 
-    let words: [ScriptWord] = TextNormalizer.tokenize(ColdOpenModel.script)
-    var onFinish: ((Exit) -> Void)?
+    let words: [ScriptWord] = TextNormalizer.tokenize(OnboardingModel.script)
+    var onFinish: (() -> Void)?
 
     private let live: Bool
-    private var tracker = ScriptTracker(script: ColdOpenModel.script)
+    private var tracker = ScriptTracker(script: OnboardingModel.script)
     private var capture: MicrophoneCapture?
     private var engine: SpeechEngine?
     private var timers: [Timer] = []
@@ -172,7 +155,7 @@ final class ColdOpenModel: ObservableObject {
 
     init(live: Bool) { self.live = live }
 
-    var micName: String { AVCaptureDevice.default(for: .audio)?.localizedName ?? "Default input" }
+    var micName: String { AVCaptureDevice.default(for: .audio)?.localizedName ?? "Default microphone" }
 
     /// Index of the last word of each line.
     var lineEnds: [Int] {
@@ -181,6 +164,7 @@ final class ColdOpenModel: ObservableObject {
         return ends
     }
     var linesDone: Int { lineEnds.filter { position > $0 }.count }
+    var finishedReading: Bool { position >= words.count }
 
     // MARK: Flow
 
@@ -188,103 +172,107 @@ final class ColdOpenModel: ObservableObject {
         guard live, !began else { return }
         began = true
         if HaloMotion.reduceMotion { dropped = true }
-        else { after(0.35) { withAnimation(HaloMotion.settle) { self.dropped = true } } }
+        else { after(0.3) { withAnimation(HaloMotion.settle) { self.dropped = true } } }
         // Let the gold word walk the first line once, so the prompter is visibly alive.
-        after(1.3) { self.walkFirstLine() }
+        after(1.2) { self.walkFirstLine() }
     }
 
     private func walkFirstLine() {
-        guard scene == .coldOpen else { return }
+        guard step == .intro else { return }
         let end = lineEnds.first ?? 0
         guard position <= end else { return }
         position += 1
         if position <= end { after(0.42) { self.walkFirstLine() } }
     }
 
-    func go(_ s: Scene) {
-        guard s != scene else { return }
-        forward = s.rawValue > scene.rawValue
-        let leaving = scene
-        withAnimation(HaloMotion.respecting(HaloMotion.stage) ?? .easeOut(duration: 0.15)) { scene = s }
+    func go(_ s: Step) {
+        guard s != step else { return }
+        forward = s.rawValue > step.rawValue
+        let leaving = step
+        withAnimation(HaloMotion.respecting(HaloMotion.stage) ?? .easeOut(duration: 0.15)) { step = s }
         exit(leaving)
         enter(s)
     }
 
-    private func exit(_ s: Scene) {
+    private func exit(_ s: Step) {
         switch s {
-        case .soundCheck: stopCapture()
-        case .rehearsal: stopEngine(); timers.forEach { $0.invalidate() }; timers = []
+        case .microphone: stopCapture()
+        case .tryIt: stopEngine(); timers.forEach { $0.invalidate() }; timers = []
+        case .hidden: withAnimation(HaloMotion.respecting(HaloMotion.settle)) { expanded = true }
         default: break
         }
     }
 
-    private func enter(_ s: Scene) {
+    private func enter(_ s: Step) {
         switch s {
-        case .coldOpen:
+        case .intro:
             position = 0
-        case .soundCheck:
+        case .microphone:
             position = 0; levelOK = false; aboveSince = nil
             let st = AVCaptureDevice.authorizationStatus(for: .audio)
             if st == .authorized { startCapture() } else if st == .denied || st == .restricted { ear = .denied } else { ear = .idle }
-        case .rehearsal:
+        case .tryIt:
             tracker = ScriptTracker(script: Self.script)
-            position = 0; advancing = false
+            position = 0; advancing = false; elapsed = 0
             startFollowing()
-        case .onAir:
-            rollLeader()
+            startClock()
+        case .hidden:
+            withAnimation(HaloMotion.respecting(HaloMotion.settle)) { expanded = false }
+            if live, InvisibilityCheck.hasPermission { runCheck() }
         }
     }
 
-    /// ↩: the obvious next step for the scene.
+    /// ↩: the obvious next step.
     func primary() {
-        switch scene {
-        case .coldOpen: go(.soundCheck)
-        case .soundCheck:
+        switch step {
+        case .intro: go(.microphone)
+        case .microphone:
             switch ear {
             case .idle: askForMic()
+            case .asking: break
             case .denied: steadyInstead()
-            default: go(.rehearsal)
+            default: go(.tryIt)
             }
-        case .rehearsal: go(.onAir)
-        case .onAir: if onAir { onFinish?(.newScript) } else { finishLeader() }
+        case .tryIt: go(.hidden)
+        case .hidden: if check != .running { onFinish?() }
         }
     }
 
     func back() {
-        guard let prev = Scene(rawValue: scene.rawValue - 1), scene != .onAir else { return }
+        guard let prev = Step(rawValue: step.rawValue - 1) else { return }
         go(prev)
     }
 
     func skip() {
         stopAudio()
-        onFinish?(.skipped)
+        onFinish?()
     }
 
-    /// Space in the steady-scroll fallback: one word forward.
+    /// Space in the steady-pace fallback: one word forward.
     func nudge() {
-        guard scene == .rehearsal, case .steady = ear else { return }
+        guard step == .tryIt, case .steady = ear else { return }
         advance(to: position + 1)
     }
 
-    // MARK: SC 2: Sound check
+    // MARK: 2: Microphone
 
     func askForMic() {
         ear = .asking
         AVCaptureDevice.requestAccess(for: .audio) { ok in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard self.scene == .soundCheck else { return }
+                    guard self.step == .microphone else { return }
                     if ok { self.startCapture() } else { self.ear = .denied }
                 }
             }
         }
     }
 
-    /// "Rather not. Use steady scroll."
+    /// Carry on without the mic: Halo scrolls at a steady pace.
     func steadyInstead() {
         AppModel.shared.settings.followMode = .autoScroll
-        ear = .steady(reason: "Steady scroll. Space nudges it along.")
-        go(.rehearsal)
+        ear = .steady(reason: "Without the microphone, Halo scrolls at a steady pace. Press Space to move it along.")
+        go(.tryIt)
     }
 
     private func startCapture() {
@@ -304,19 +292,19 @@ final class ColdOpenModel: ObservableObject {
             capture = cap
             ear = .metering
         } catch {
-            status = "Lost the mic. Plug it back in, or pick another input in System Settings › Sound."
+            status = "The microphone stopped working. Plug it back in, or pick another input in System Settings › Sound."
             ear = .denied
         }
     }
 
     private func heard(_ l: Float) {
         level = l
-        guard scene == .soundCheck, !levelOK else { return }
+        guard step == .microphone, !levelOK else { return }
         if l >= 0.3 {
             if aboveSince == nil { aboveSince = Date() }
             if let t = aboveSince, Date().timeIntervalSince(t) >= 0.5 {
                 withAnimation(HaloMotion.respecting(HaloMotion.snap)) { levelOK = true }
-                after(1.1) { if self.scene == .soundCheck { self.go(.rehearsal) } }
+                after(1.2) { if self.step == .microphone { self.go(.tryIt) } }
             }
         } else {
             aboveSince = nil
@@ -328,19 +316,19 @@ final class ColdOpenModel: ObservableObject {
         level = 0
     }
 
-    // MARK: SC 3: Rehearsal
+    // MARK: 3: Try it
 
     private func startFollowing() {
         if case .steady = ear { startSteady(); return }
         guard live else { return }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
-            ear = .steady(reason: "No mic, so it scrolls at a steady pace. Space nudges it along.")
+            ear = .steady(reason: "Without the microphone, Halo scrolls at a steady pace. Press Space to move it along.")
             startSteady(); return
         }
         ear = .warming
         let e = SpeechEngineFactory.make()
         e.onTranscript = { [weak self] u in
-            guard let self, self.scene == .rehearsal else { return }
+            guard let self, self.step == .tryIt else { return }
             if self.ear != .following { self.ear = .following }
             self.advance(to: self.tracker.ingest(u))
         }
@@ -355,10 +343,10 @@ final class ColdOpenModel: ObservableObject {
         Task {
             do { try await e.start(localeIdentifier: AppModel.shared.settings.localeIdentifier) }
             catch {
-                guard self.scene == .rehearsal else { return }
+                guard self.step == .tryIt else { return }
                 self.stopEngine()
                 self.status = nil
-                self.ear = .steady(reason: "Voice follow isn't available here, so it scrolls at a steady pace. Space nudges it along.")
+                self.ear = .steady(reason: "Voice follow isn't available on this Mac yet, so Halo scrolls at a steady pace. Press Space to move it along.")
                 self.startSteady()
             }
         }
@@ -374,6 +362,18 @@ final class ColdOpenModel: ObservableObject {
         timers.append(t)
     }
 
+    private func startClock() {
+        guard live else { return }
+        let start = Date()
+        let t = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.step == .tryIt, !self.finishedReading else { return }
+                self.elapsed = Date().timeIntervalSince(start)
+            }
+        }
+        timers.append(t)
+    }
+
     private func advance(to p: Int) {
         let clamped = min(words.count, max(position, p))
         guard clamped != position else { return }
@@ -381,7 +381,7 @@ final class ColdOpenModel: ObservableObject {
         tracker.moveTo(clamped)
         if clamped >= words.count, !advancing {
             advancing = true
-            after(1.0) { if self.scene == .rehearsal { self.go(.onAir) } }
+            after(1.6) { if self.step == .tryIt { self.go(.hidden) } }
         }
     }
 
@@ -395,31 +395,24 @@ final class ColdOpenModel: ObservableObject {
         timers.forEach { $0.invalidate() }; timers = []
     }
 
-    // MARK: SC 4: Leader
+    // MARK: 4: Hidden from screen share
 
-    private func rollLeader() {
-        withAnimation(HaloMotion.respecting(HaloMotion.settle)) { expanded = false }
-        countdown = 3; sweep = 0; onAir = false
-        guard live else { return }
-        let start = Date()
-        let reduce = HaloMotion.reduceMotion
-        let t = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
-            MainActor.assumeIsolated {
-                guard let self, self.scene == .onAir else { timer.invalidate(); return }
-                let e = Date().timeIntervalSince(start)
-                if e >= 3 { timer.invalidate(); self.finishLeader(); return }
-                let n = 3 - Int(e)
-                if n != self.countdown { withAnimation(.easeOut(duration: 0.12)) { self.countdown = n } }
-                self.sweep = reduce ? 0 : e - Double(Int(e))
-            }
+    func runCheck() {
+        guard live, check != .running else { return }
+        check = .running
+        Task { @MainActor in
+            let r = await InvisibilityCheck.run()
+            InvisibilityResultStore.shared.last = r
+            guard self.step == .hidden else { return }
+            withAnimation(HaloMotion.respecting(HaloMotion.snap)) { self.check = .done(r.verdict, hideOn: r.hideSettingOn) }
         }
-        timers.append(t)
     }
 
-    func finishLeader() {
-        timers.forEach { $0.invalidate() }; timers = []
-        withAnimation(HaloMotion.respecting(HaloMotion.stage) ?? .easeOut(duration: 0.15)) { countdown = nil }
-        withAnimation(HaloMotion.ignite) { onAir = true }
+    /// "Fix it": hiding was off. Turn it on and check again.
+    func fixAndRecheck() {
+        AppModel.shared.settings.hideFromScreenShare = true
+        check = .notRun
+        runCheck()
     }
 
     private func after(_ s: TimeInterval, _ f: @escaping @MainActor () -> Void) {
@@ -428,368 +421,243 @@ final class ColdOpenModel: ObservableObject {
     }
 }
 
-extension HaloMotion {
-    static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-}
-
 // MARK: - View
 
-struct ColdOpenView: View {
-    @ObservedObject var model: ColdOpenModel
-
-    static let prompterScale: CGFloat = 0.82
+struct OnboardingView: View {
+    @ObservedObject var model: OnboardingModel
 
     var body: some View {
         ZStack(alignment: .top) {
             HaloColor.canvas.ignoresSafeArea()
             prompter
-            corners
-            VStack(spacing: 0) {
-                Spacer(minLength: 0).frame(height: 156)
-                ZStack(alignment: .topLeading) {
-                    scene.id(model.scene).transition(sceneTransition)
+            VStack(alignment: .leading, spacing: 0) {
+                Spacer(minLength: 0)
+                ZStack(alignment: .bottomLeading) {
+                    copy.id(model.step).transition(stepTransition)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                bottomBar
+                .frame(maxWidth: .infinity, alignment: .bottomLeading)
+                buttons.padding(.top, 30)
             }
+            .padding(.horizontal, 48).padding(.bottom, 36)
         }
         .frame(width: OnboardingWindow.size.width, height: OnboardingWindow.size.height)
-        .environment(\.colorScheme, .dark)
     }
 
-    private var sceneTransition: AnyTransition {
+    private var stepTransition: AnyTransition {
         if HaloMotion.reduceMotion { return .opacity }
-        let d: CGFloat = model.forward ? 24 : -24
+        let d: CGFloat = model.forward ? 18 : -18
         return .asymmetric(insertion: .offset(x: d).combined(with: .opacity),
                            removal: .offset(x: -d).combined(with: .opacity))
     }
 
-    // MARK: Prompter (hangs from the top edge)
+    // MARK: Prompter (hangs from the top edge, like the real one)
+
+    private static let notch = CGSize(width: 150, height: 26)
+
+    private var prompterSettings: HaloSettings {
+        var s = AppModel.shared.settings
+        s.width = 560; s.fontSize = 25; s.visibleLines = 2
+        s.showTimer = model.step == .tryIt
+        s.backgroundOpacity = 1; s.mirror = false
+        return s
+    }
+
+    private var followMode: FollowMode {
+        if case .steady = model.ear { return .autoScroll }
+        return .voice
+    }
 
     private var prompter: some View {
-        var s = HaloSettings.default
-        s.width = 380; s.fontSize = 20; s.visibleLines = 3; s.showTimer = false
-        let metrics = PrompterMetrics(settings: s, notch: CGSize(width: 118, height: 24), floating: false)
-        let content = PrompterContent(mode: .script, body: ColdOpenModel.script, words: model.words,
+        let metrics = PrompterMetrics(settings: prompterSettings, notch: Self.notch, floating: false)
+        let content = PrompterContent(mode: .script, body: OnboardingModel.script, words: model.words,
                                       position: model.position, speaking: model.level > 0.08, level: model.level,
-                                      followMode: .voice)
-        let k = Self.prompterScale
+                                      elapsed: model.elapsed, followMode: followMode)
+        let lit: Bool = { if case .done(.hidden, _) = model.check { return true }; return false }()
         return PrompterSurface(content: content, metrics: metrics, expanded: model.expanded)
-            .scaleEffect(k, anchor: .top)
-            .frame(width: metrics.panelSize.width * k, height: metrics.panelSize.height * k, alignment: .top)
-            .offset(y: model.dropped ? 0 : -metrics.panelSize.height * k - 4)
+            .frame(width: metrics.panelSize.width, height: metrics.panelSize.height, alignment: .top)
+            .overlay(alignment: .top) {
+                // Folded back into the notch (step 4), the notch carries the ring. It lights when Halo is hidden.
+                HaloRing(lit: lit, size: 12, lineWidth: 1.8, idle: .white.opacity(0.55))
+                    .padding(.top, (Self.notch.height - 12) / 2)
+                    .opacity(model.expanded ? 0 : 1)
+                    .animation(model.expanded ? .easeOut(duration: 0.1) : HaloMotion.ignite.delay(0.25), value: model.expanded)
+                    .animation(lit ? HaloMotion.ignite : HaloMotion.cool, value: lit)
+            }
+            .offset(y: model.dropped ? 0 : -metrics.panelSize.height - 4)
             .allowsHitTesting(false)
             .accessibilityLabel("Prompter preview")
     }
 
-    // MARK: Corners: slate and skip
+    // MARK: Copy
 
-    private var corners: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 7) {
-                    if model.scene == .onAir {
-                        TallyLight(isLive: model.onAir, size: 8).id(model.onAir)
-                    }
-                    SlateLabel("SC \(model.scene.rawValue) · Take 1", color: model.scene == .onAir && model.onAir ? HaloColor.ink : HaloColor.inkSecondary)
+    private struct Copy {
+        var title: String
+        var body: String
+        var symbol: (name: String, color: Color)? = nil
+    }
+
+    private var current: Copy {
+        switch model.step {
+        case .intro:
+            return Copy(title: "Your script, right under the camera.",
+                        body: "Halo follows your voice word by word, so your eyes stay on the lens. Nobody watching your screen share can see it.")
+        case .microphone:
+            switch model.ear {
+            case .denied:
+                return Copy(title: "The microphone is off.",
+                            body: model.status ?? "Turn it on in System Settings › Privacy & Security › Microphone. Or carry on, and Halo will scroll at a steady pace instead.")
+            case .idle, .asking:
+                return Copy(title: "Halo listens for your voice.",
+                            body: "That's how it keeps your place. Everything stays on this Mac. Nothing is recorded or sent.")
+            default:
+                return model.levelOK
+                    ? Copy(title: "We can hear you.", body: "Everything stays on this Mac. Nothing is recorded or sent.")
+                    : Copy(title: "Say something.", body: model.status ?? "Anything will do. Everything stays on this Mac. Nothing is recorded or sent.")
+            }
+        case .tryIt:
+            if model.finishedReading {
+                return Copy(title: "You just read without looking down.", body: "That's all there is to it. Halo does the same with your own scripts.")
+            }
+            switch model.ear {
+            case .steady(let reason): return Copy(title: "Read it out loud.", body: reason)
+            case .warming: return Copy(title: "Read it out loud.", body: "Getting ready to listen. The first time can take a moment.")
+            default: return Copy(title: "Read it out loud.", body: "The gold word is your place. Pause and it waits. Skip ahead and it catches up.")
+            }
+        case .hidden:
+            switch model.check {
+            case .notRun:
+                return Copy(title: "One last check.",
+                            body: "Halo stays out of Zoom, Meet and screen recordings. To prove it, it takes one test screenshot, which needs Screen Recording permission.")
+            case .running:
+                return Copy(title: "Checking screen share…", body: "Taking a screenshot the way Zoom does.")
+            case .done(.hidden, _):
+                return Copy(title: "Hidden from screen share.", body: "We took a screenshot the way Zoom does, and Halo wasn't in it.",
+                            symbol: ("eye.slash", HaloColor.covered))
+            case .done(.visible, let hideOn):
+                return Copy(title: "Visible in screen share.",
+                            body: hideOn ? "macOS let the prompter into a screenshot. Share one window instead of your whole screen."
+                                         : "Hiding is turned off, so the prompter shows up in screenshots.",
+                            symbol: ("eye", HaloColor.skipped))
+            case .done(.permissionNeeded, _):
+                return Copy(title: "Halo needs Screen Recording permission to check.",
+                            body: "Turn on Halo in System Settings › Privacy & Security › Screen & System Audio Recording. You can run the check again from Settings.")
+            case .done:
+                return Copy(title: "The check didn't finish.", body: "You can run it again any time from Settings › Privacy.")
+            }
+        }
+    }
+
+    private var copy: some View {
+        let c = current
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                if let s = c.symbol {
+                    Image(systemName: s.name).font(.system(size: 26, weight: .semibold)).foregroundStyle(s.color)
                 }
-                SlateLabel(model.scene == .onAir && model.onAir ? "On air" : model.scene.name)
-                    .padding(.leading, model.scene == .onAir ? 15 : 0)
-                SceneTicks(current: model.scene.rawValue).padding(.top, 3)
-                    .padding(.leading, model.scene == .onAir ? 15 : 0)
+                Text(c.title).haloText(.hero).foregroundStyle(HaloColor.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .id(c.title)
+                    .transition(.opacity)
             }
-            Spacer()
-            if !(model.scene == .onAir && model.onAir) {
-                Button { model.skip() } label: {
-                    HStack(spacing: 6) { Text("Skip"); Keycap("esc", onDark: true) }
-                }
-                .buttonStyle(HaloButtonStyle(kind: .quiet, compact: true))
-                .accessibilityHint("Closes the welcome and opens your scripts")
-            }
-        }
-        .padding(.horizontal, 20).padding(.top, 18)
-    }
-
-    // MARK: Scenes
-
-    @ViewBuilder private var scene: some View {
-        switch model.scene {
-        case .coldOpen: coldOpen
-        case .soundCheck: soundCheck
-        case .rehearsal: rehearsal
-        case .onAir: onAirScene
-        }
-    }
-
-    private func hero(_ text: String) -> some View {
-        Text(text).haloText(.hero).foregroundStyle(HaloColor.ink)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func lede(_ text: String) -> some View {
-        Text(text).font(HaloType.ui(14)).lineSpacing(3).foregroundStyle(HaloColor.inkSecondary)
-            .frame(maxWidth: 420, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var coldOpen: some View {
-        VStack(alignment: .leading, spacing: HaloSpace.m) {
-            hero("Your script,\nright under the camera.")
-            lede("Read from up there and you're looking at them. Halo hangs from the notch, keeps your place as you talk, and stays out of screen shares.")
-        }
-        .padding(.horizontal, 40).padding(.top, 8)
-    }
-
-    private var soundCheck: some View {
-        VStack(alignment: .leading, spacing: HaloSpace.m) {
-            hero("Sound check.")
-            lede(soundCheckLede)
-            HStack(alignment: .center, spacing: HaloSpace.l) {
-                HaloLevelMeter(level: model.ear == .metering ? model.level : 0, segments: 24, segmentSize: CGSize(width: 8, height: 26))
-                    .opacity(model.ear == .metering ? 1 : 0.55)
-                VStack(alignment: .leading, spacing: 4) {
-                    SlateLabel(meterSlate, color: model.levelOK ? HaloColor.covered : HaloColor.inkSecondary)
-                    Text(meterNote).font(HaloType.mono(10.5)).foregroundStyle(HaloColor.inkTertiary).lineLimit(1)
-                }
-            }
-            .padding(.top, HaloSpace.s)
-        }
-        .padding(.horizontal, 40).padding(.top, 8)
-    }
-
-    private var soundCheckLede: String {
-        switch model.ear {
-        case .denied:
-            "The mic is off for Halo. Turn it on in System Settings › Privacy & Security › Microphone, or carry on with steady scroll."
-        default:
-            "Say anything. Halo listens on this Mac and nowhere else. Nothing is recorded, nothing is sent."
-        }
-    }
-
-    private var meterSlate: String {
-        if model.levelOK { return "Level OK" }
-        switch model.ear {
-        case .idle: return "Mic off"
-        case .asking: return "Waiting on macOS"
-        case .denied: return "No mic access"
-        default: return model.level > 0.08 ? "Hearing you" : "Say something"
-        }
-    }
-
-    private var meterNote: String {
-        if let s = model.status { return s }
-        switch model.ear {
-        case .metering: return "INPUT  \(model.micName)"
-        case .denied: return "Steady scroll works without it"
-        default: return "On-device only"
-        }
-    }
-
-    private var rehearsal: some View {
-        HStack(alignment: .top, spacing: HaloSpace.xl) {
-            VStack(alignment: .leading, spacing: HaloSpace.m) {
-                hero("Now read it\nout loud.")
-                lede(rehearsalLede)
-            }
-            Spacer(minLength: 0)
-            LineCounter(done: model.linesDone, total: ColdOpenModel.lines.count)
+            .animation(HaloMotion.respecting(HaloMotion.snap), value: c.title)
+            Text(c.body)
+                .font(HaloType.sf(15)).foregroundStyle(HaloColor.inkSecondary).lineSpacing(3)
+                .frame(maxWidth: 540, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 10)
-        }
-        .padding(.horizontal, 40).padding(.top, 8)
-    }
-
-    private var rehearsalLede: String {
-        switch model.ear {
-        case .steady(let reason): reason
-        case .warming: "Getting the ear ready. The gold word is your place; it moves when you do."
-        default: "The gold word is your place. Lose it? Just keep talking. Halo catches up."
+            accessory.padding(.top, 16)
         }
     }
 
-    @ViewBuilder private var onAirScene: some View {
-        if let n = model.countdown {
-            CountdownLeader(number: n, progress: model.sweep, size: 196)
-                .frame(maxWidth: .infinity)
-                .padding(.top, -64)
-                .transition(.opacity.combined(with: .scale(scale: 0.96)))
-        } else {
-            VStack(alignment: .leading, spacing: HaloSpace.m) {
-                HStack(alignment: .center) {
-                    hero("You're on.")
-                    Spacer()
-                    OnAirSign(lit: model.onAir)
-                }
-                lede("Write your first script, or keep the welcome one and take it for a spin. Halo waits in the menu bar.")
-                HStack(spacing: 8) {
-                    goLiveKeycaps
-                    Text("goes live from any app, even with Zoom in front.").font(HaloType.ui(12.5)).foregroundStyle(HaloColor.inkTertiary)
-                }
-                .padding(.top, HaloSpace.s)
+    /// One quiet line under the copy: the live meter, the read-along count, the check in progress.
+    @ViewBuilder private var accessory: some View {
+        switch model.step {
+        case .microphone where model.ear == .metering || model.levelOK:
+            HStack(spacing: 14) {
+                HaloLevelMeter(level: model.level, segments: 18, segmentSize: CGSize(width: 6, height: 6))
+                StatusItem(symbol: "mic", text: model.micName, ok: model.levelOK)
             }
-            .padding(.horizontal, 40).padding(.top, 8)
-            .transition(.opacity.combined(with: .offset(y: HaloMotion.reduceMotion ? 0 : 8)))
+        case .tryIt where model.ear == .following || model.ear == .warming:
+            HStack(spacing: 14) {
+                HaloLevelMeter(level: model.level, segments: 10, segmentSize: CGSize(width: 5, height: 5))
+                Text("\(model.linesDone) of \(OnboardingModel.lines.count) lines")
+                    .font(HaloType.sf(12)).monospacedDigit().foregroundStyle(HaloColor.inkSecondary)
+                    .contentTransition(.numericText())
+            }
+        case .hidden where model.check == .running:
+            ProgressView().controlSize(.small)
+        default:
+            EmptyView()
         }
     }
 
-    // MARK: Bottom bar
+    // MARK: Buttons
 
-    private var bottomBar: some View {
-        HStack(spacing: HaloSpace.s) {
-            leading
-            Spacer(minLength: HaloSpace.s)
+    private var buttons: some View {
+        HStack(spacing: 10) {
+            PageDots(count: OnboardingModel.Step.allCases.count, current: model.step.rawValue)
+            Spacer()
             trailing
         }
-        .padding(.horizontal, 20)
-        .frame(height: 64)
-        .background(HaloColor.chrome)
-        .overlay(alignment: .top) { HaloRule() }
-    }
-
-    @ViewBuilder private var leading: some View {
-        switch model.scene {
-        case .coldOpen:
-            SlateLabel("4 scenes · about a minute")
-        case .soundCheck:
-            HStack(spacing: 2) {
-                Button("Back") { model.back() }.buttonStyle(HaloButtonStyle(kind: .quiet, compact: true))
-                if model.ear != .denied && !model.levelOK {
-                    Button("Rather not. Use steady scroll.") { model.steadyInstead() }
-                        .buttonStyle(HaloButtonStyle(kind: .quiet, compact: true))
-                }
-            }
-        case .rehearsal:
-            switch model.ear {
-            case .steady:
-                HStack(spacing: 6) { Keycap("Space", onDark: true); Text("nudge").font(HaloType.ui(11.5)).foregroundStyle(HaloColor.inkTertiary) }
-            default:
-                HStack(spacing: 8) {
-                    HaloLevelMeter(level: model.level, segments: 10, segmentSize: CGSize(width: 3, height: 9))
-                    SlateLabel(model.ear == .following ? "Listening · on this Mac" : "Warming up")
-                }
-            }
-        case .onAir:
-            if model.onAir {
-                SlateLabel("That's a wrap")
-            } else {
-                SlateLabel("Rolling")
-            }
-        }
-    }
-
-    private var goLiveKeycaps: some View {
-        let combo = HotkeyStore.binding(for: .startStop)
-        let keys = combo.map { ShortcutText.keys(for: $0) } ?? ["⌘", "↩"]
-        return HStack(spacing: 2) { ForEach(Array(keys.enumerated()), id: \.offset) { _, k in Keycap(k, onDark: true) } }
     }
 
     @ViewBuilder private var trailing: some View {
-        switch model.scene {
-        case .coldOpen:
-            cueButton("Read this out loud") { model.primary() }
-        case .soundCheck:
+        if model.step != .hidden {
+            Button("Skip") { model.skip() }.buttonStyle(.haloQuiet)
+                .accessibilityHint("Closes this and opens your scripts")
+        }
+        switch model.step {
+        case .intro:
+            Button("Set up the microphone") { model.primary() }.buttonStyle(.haloPrimary)
+        case .microphone:
             switch model.ear {
             case .idle, .asking:
-                cueButton("Allow the mic") { model.primary() }.disabled(model.ear == .asking)
+                Button("Allow the microphone") { model.primary() }.buttonStyle(.haloPrimary).disabled(model.ear == .asking)
             case .denied:
-                Button("Open Privacy Settings") {
+                Button("Open System Settings") {
                     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
                 }
-                .buttonStyle(HaloButtonStyle(kind: .secondary, compact: false))
-                cueButton("Use steady scroll") { model.primary() }
+                .buttonStyle(.haloSecondary)
+                Button("Continue without it") { model.primary() }.buttonStyle(.haloPrimary)
             default:
-                if model.levelOK {
-                    SlateLabel("Next scene", color: HaloColor.covered)
-                } else {
-                    keyedButton("Continue", kind: .secondary) { model.primary() }
+                Button("Continue") { model.primary() }.buttonStyle(.haloPrimary)
+            }
+        case .tryIt:
+            Button("Continue") { model.primary() }.buttonStyle(.haloPrimary)
+        case .hidden:
+            switch model.check {
+            case .notRun:
+                Button("Run the check") { model.runCheck() }.buttonStyle(.haloSecondary)
+            case .done(.visible, false):
+                Button("Fix it") { model.fixAndRecheck() }.buttonStyle(.haloSecondary)
+            case .done(.permissionNeeded, _):
+                Button("Open System Settings") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                        NSWorkspace.shared.open(url)
+                    }
                 }
+                .buttonStyle(.haloSecondary)
+            default:
+                EmptyView()
             }
-        case .rehearsal:
-            keyedButton(model.linesDone == ColdOpenModel.lines.count ? "Continue" : "I'm done", kind: .secondary) { model.primary() }
-        case .onAir:
-            if model.onAir {
-                Button("Keep the welcome script") { model.onFinish?(.welcome) }
-                    .buttonStyle(HaloButtonStyle(kind: .quiet))
-                keyedButton("Write my first script", kind: .primary) { model.primary() }
-            }
+            Button("Start writing") { model.primary() }.buttonStyle(.haloPrimary).disabled(model.check == .running)
         }
-    }
-
-    private func cueButton(_ title: String, action: @escaping () -> Void) -> some View {
-        keyedButton(title, kind: .cue, action: action)
-    }
-
-    private func keyedButton(_ title: String, kind: HaloButtonStyle.Kind, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Text(title)
-                Text("↩").font(HaloType.mono(11, .medium)).opacity(0.55)
-            }
-        }
-        .buttonStyle(HaloButtonStyle(kind: kind))
     }
 }
 
-/// Four short rules under the slate: done, current (gold), still to come. Not page dots: a film-strip count.
-private struct SceneTicks: View {
+/// Where you are in the four steps: the current one is a short ink capsule.
+private struct PageDots: View {
+    var count: Int
     var current: Int
     var body: some View {
-        HStack(spacing: 3) {
-            ForEach(1...4, id: \.self) { i in
-                Rectangle()
-                    .fill(i == current ? HaloColor.cue : (i < current ? HaloColor.inkSecondary : HaloColor.hairlineStrong))
-                    .frame(width: i == current ? 14 : 8, height: 2)
+        HStack(spacing: 6) {
+            ForEach(0..<count, id: \.self) { i in
+                Capsule().fill(i == current ? HaloColor.ink : HaloColor.hairlineStrong)
+                    .frame(width: i == current ? 16 : 6, height: 6)
             }
         }
-        .accessibilityHidden(true)
-    }
-}
-
-/// "LINES  2/3" with three rules that fill as you finish each line.
-private struct LineCounter: View {
-    var done: Int
-    var total: Int
-    var body: some View {
-        VStack(alignment: .trailing, spacing: 6) {
-            SlateLabel("Lines")
-            HStack(alignment: .firstTextBaseline, spacing: 1) {
-                Text("\(done)").font(HaloType.mono(34, .medium)).foregroundStyle(done == total ? HaloColor.covered : HaloColor.ink)
-                    .contentTransition(.numericText())
-                Text("/\(total)").font(HaloType.mono(18)).foregroundStyle(HaloColor.inkTertiary)
-            }
-            HStack(spacing: 4) {
-                ForEach(0..<total, id: \.self) { i in
-                    RoundedRectangle(cornerRadius: 1, style: .continuous)
-                        .fill(i < done ? (done == total ? HaloColor.covered : HaloColor.cue) : HaloColor.hairlineStrong)
-                        .frame(width: 18, height: 3)
-                }
-            }
-        }
-        .animation(HaloMotion.respecting(HaloMotion.snap), value: done)
+        .animation(HaloMotion.respecting(HaloMotion.snap), value: current)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(done) of \(total) lines read")
-    }
-}
-
-/// The studio "ON AIR" sign: a dark lamp box whose lettering lights tally red. Lit exactly once here, when the
-/// leader runs out. Physical glow only (the lamp), per the anti-slop rules.
-private struct OnAirSign: View {
-    var lit: Bool
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: HaloRadius.control + 1, style: .continuous)
-        HStack(spacing: 10) {
-            TallyLight(isLive: lit, size: 10)
-            Text("ON AIR").font(HaloType.mono(15, .semibold)).tracking(3)
-                .foregroundStyle(lit ? HaloColor.tallyGlow : HaloColor.keyInk.opacity(0.25))
-                .shadow(color: HaloColor.tally.opacity(lit ? 0.75 : 0), radius: 6)
-        }
-        .padding(.horizontal, 16).frame(height: 44)
-        .background {
-            shape.fill(LinearGradient(colors: lit ? [HaloColor.liveKeyTop, HaloColor.liveKeyBottom] : [HaloColor.keyTop, HaloColor.keyBottom],
-                                      startPoint: .top, endPoint: .bottom))
-                .overlay(shape.strokeBorder(Color.black.opacity(0.6), lineWidth: 1))
-                .overlay(shape.inset(by: 1).stroke(LinearGradient(colors: [Color.white.opacity(0.10), .clear],
-                                                                  startPoint: .top, endPoint: .center), lineWidth: 1))
-        }
-        .animation(lit ? HaloMotion.ignite : HaloMotion.cool, value: lit)
-        .accessibilityLabel(lit ? "On air" : "Off air")
+        .accessibilityLabel("Step \(current + 1) of \(count)")
     }
 }

@@ -202,6 +202,20 @@ struct PrompterSurface: View {
 }
 
 // MARK: - Ears (status left/right of the notch; controls on hover)
+//
+// v2 chrome (DESIGN-v2 §7.9): SF at 10.5–11 pt, tabular digits for time, sentence case, no mono, no caps, no
+// tracking. "Live" is the halo ring lit gold, not a red dot or a level ladder. Gold stays reserved for the
+// word being read and the lit ring.
+
+/// Shared type and ink for the prompter chrome (the notch is always black, so these are fixed, not dynamic).
+enum PrompterChrome {
+    static let label = HaloType.sf(11, .medium)
+    static let digits = HaloType.numeric(11, .medium)
+    /// Status text ("Following your voice", "Paused").
+    static let quiet = Color.white.opacity(0.45)
+    /// The timer: a little brighter than status, it's glanced at.
+    static let time = Color.white.opacity(0.72)
+}
 
 struct EarsBar: View {
     var content: PrompterContent
@@ -213,7 +227,7 @@ struct EarsBar: View {
         HStack(spacing: 0) {
             ZStack(alignment: .leading) {
                 if hovering {
-                    HStack(spacing: 2) {
+                    HStack(spacing: 4) {
                         EarButton(symbol: "backward.fill", help: "Back a sentence", action: actions.back)
                         EarButton(symbol: content.paused ? "play.fill" : "pause.fill",
                                   help: content.paused ? "Resume" : "Pause", prominent: true, action: actions.togglePause)
@@ -230,7 +244,7 @@ struct EarsBar: View {
 
             ZStack(alignment: .trailing) {
                 if hovering {
-                    HStack(spacing: 2) {
+                    HStack(spacing: 4) {
                         EarButton(symbol: "arrow.counterclockwise", help: "Start over", action: actions.restart)
                         EarButton(symbol: "xmark", help: "Stop", action: actions.stop)
                     }
@@ -242,12 +256,13 @@ struct EarsBar: View {
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-        .foregroundStyle(HaloPalette.inkSecondary)
+        .font(PrompterChrome.label)
+        .foregroundStyle(PrompterChrome.quiet)
         .padding(.top, metrics.notch.height > 0 ? 0 : 3)
     }
 }
 
+/// A hover control: an SF Symbol on a white 10% capsule (the notch is already black glass, so no glass here).
 struct EarButton: View {
     var symbol: String
     var help: String
@@ -258,10 +273,10 @@ struct EarButton: View {
     var body: some View {
         Button { action?() } label: {
             Image(systemName: symbol)
-                .font(.system(size: prominent ? 12 : 10.5, weight: .bold))
-                .foregroundStyle(prominent ? Color.black : .white.opacity(over ? 1 : 0.8))
-                .frame(width: 24, height: 20)
-                .background(Capsule().fill(prominent ? HaloPalette.accent : .white.opacity(over ? 0.16 : 0.0)))
+                .font(.system(size: prominent ? 11 : 9.5, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(over || prominent ? 1 : 0.8))
+                .frame(width: prominent ? 30 : 26, height: 20)
+                .background(Capsule().fill(Color.white.opacity(over ? 0.2 : (prominent ? 0.14 : 0.1))))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -271,56 +286,35 @@ struct EarButton: View {
     }
 }
 
-/// Left ear: what Halo is doing right now.
+/// Left ear: the halo ring (lit while Halo is following you) and one plain sentence about what it's doing.
 struct StatusPill: View {
     var content: PrompterContent
 
+    private var text: String {
+        if content.paused { return "Paused" }
+        if content.mode == .points, !content.points.isEmpty {
+            let done = content.points.filter { $0.status == .covered }.count
+            return "\(done) of \(content.points.count) covered"
+        }
+        switch content.followMode {
+        case .voice: return "Following your voice"
+        case .autoScroll: return "Steady pace"
+        case .manual: return "Manual"
+        }
+    }
+
     var body: some View {
         HStack(spacing: 6) {
-            if content.paused {
-                Image(systemName: "pause.fill").font(.system(size: 9, weight: .heavy))
-                Text("Paused")
-            } else {
-                switch content.followMode {
-                case .manual:
-                    Image(systemName: "hand.point.up.left.fill").font(.system(size: 9.5))
-                    Text("Manual")
-                case .voice, .autoScroll:
-                    LevelBars(level: content.level, active: content.speaking)
-                    if content.mode == .points {
-                        let done = content.points.filter { $0.status == .covered }.count
-                        Text("\(done)/\(content.points.count)").monospacedDigit()
-                    }
-                }
+            HaloRing(lit: !content.paused, size: 9, lineWidth: 1.6, idle: .white.opacity(0.45), glow: 0.6)
+            // Narrow prompters drop the sentence before they'd truncate it.
+            ViewThatFits(in: .horizontal) {
+                Text(text).monospacedDigit()
+                Color.clear.frame(width: 0, height: 0)
             }
+            .lineLimit(1)
         }
-        .foregroundStyle(content.paused ? HaloPalette.amber : HaloPalette.inkSecondary)
-        .animation(.easeInOut(duration: 0.2), value: content.paused)
-    }
-}
-
-/// A tiny five-bar live meter. Glows in the halo accent while you're speaking.
-struct LevelBars: View {
-    var level: Float
-    var active: Bool
-    private let weights: [CGFloat] = [0.55, 0.85, 1.0, 0.75, 0.5]
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 2) {
-            ForEach(weights.indices, id: \.self) { i in
-                Capsule()
-                    .fill(active ? HaloPalette.accent : Color.white.opacity(0.35))
-                    .frame(width: 2.5, height: barHeight(i))
-            }
-        }
-        .frame(height: 13)
-        .animation(.spring(response: 0.18, dampingFraction: 0.7), value: level)
-        .animation(.easeOut(duration: 0.25), value: active)
-    }
-
-    private func barHeight(_ i: Int) -> CGFloat {
-        let l = CGFloat(max(0, min(1, level * 2.2)))
-        return 4 + (active ? l : l * 0.3) * 9 * weights[i]
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(content.paused ? "Paused" : "Live. \(text)")
     }
 }
 
@@ -330,23 +324,22 @@ struct PaceAndTimer: View {
     var showTimer: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             if let wpm = content.wpm, wpm > 20, !content.paused {
                 let pace = Pace(wpm: wpm)
                 HStack(spacing: 3) {
                     if let symbol = pace.symbol {
-                        Image(systemName: symbol).font(.system(size: 9.5, weight: .bold))
+                        Image(systemName: symbol).font(.system(size: 9.5, weight: .semibold))
                     }
-                    Text("\(Int(wpm.rounded()))").monospacedDigit()
-                    Text("wpm").foregroundStyle(HaloPalette.inkTertiary).font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                    Text("\(Int(wpm.rounded())) wpm").font(PrompterChrome.digits)
                 }
                 .foregroundStyle(pace.color)
                 .help(pace.help)
             }
             if showTimer {
-                Text(Duration.seconds(content.elapsed).formatted(.time(pattern: .minuteSecond)))
-                    .monospacedDigit()
-                    .foregroundStyle(HaloPalette.ink.opacity(0.78))
+                Text(HaloFormat.timecode(content.elapsed))
+                    .font(PrompterChrome.digits)
+                    .foregroundStyle(PrompterChrome.time)
             }
         }
     }
@@ -358,42 +351,41 @@ struct Pace {
     var isFast: Bool { wpm > 175 }
     var isSlow: Bool { wpm < 100 }
     var symbol: String? { isFast ? "hare.fill" : (isSlow ? "tortoise.fill" : nil) }
-    var color: Color { isFast || isSlow ? HaloPalette.amber : HaloPalette.inkSecondary }
-    var help: String { isFast ? "A little fast — breathe" : (isSlow ? "A little slow" : "Good pace") }
+    var color: Color { isFast || isSlow ? HaloPalette.amber : PrompterChrome.quiet }
+    var help: String { isFast ? "A little fast. Take a breath." : (isSlow ? "A little slow" : "Good pace") }
 }
 
+/// Shown over the dimmed text while paused. Plain: a dark capsule, one line, no colour.
 struct PausedChip: View {
     var action: (() -> Void)?
     var body: some View {
         Button { action?() } label: {
             HStack(spacing: 7) {
-                Image(systemName: "play.fill").font(.system(size: 11, weight: .bold))
-                Text("Paused — tap to resume")
+                Image(systemName: "play.fill").font(.system(size: 10.5, weight: .semibold))
+                Text("Paused. Click to resume.")
             }
-            .font(.system(size: 13, weight: .semibold, design: .rounded))
+            .font(HaloType.sf(13, .medium))
             .foregroundStyle(.white)
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(Capsule().fill(Color(white: 0.13)))
-            .overlay(Capsule().strokeBorder(HaloPalette.amber.opacity(0.6), lineWidth: 1))
+            .padding(.horizontal, 14).frame(height: 30)
+            .background(Capsule().fill(Color(white: 0.16)))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
             .shadow(color: .black.opacity(0.6), radius: 10)
         }
         .buttonStyle(.plain)
     }
 }
 
+/// How far through the script you are: a quiet white hairline along the bottom edge.
 struct ProgressLine: View {
     var progress: Double
     var paused: Bool
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.08))
+                Capsule().fill(Color.white.opacity(0.07))
                 Capsule()
-                    .fill(paused ? AnyShapeStyle(HaloPalette.amber.opacity(0.8))
-                                 : AnyShapeStyle(LinearGradient(colors: [HaloPalette.accent.opacity(0.55), HaloPalette.accent],
-                                                                startPoint: .leading, endPoint: .trailing)))
+                    .fill(Color.white.opacity(paused ? 0.18 : 0.34))
                     .frame(width: max(2, g.size.width * progress))
-                    .shadow(color: HaloPalette.accent.opacity(paused ? 0 : 0.5), radius: 3)
             }
         }
         .frame(height: 2)
@@ -441,7 +433,7 @@ struct PointsSurface: View {
                     ForEach(skipped.prefix(3)) { p in
                         Button { actions.focusPoint?(p.id) } label: {
                             HStack(spacing: 4) {
-                                Image(systemName: "arrow.uturn.backward").font(.system(size: small * 0.62, weight: .bold))
+                                Image(systemName: "minus").font(.system(size: small * 0.62, weight: .bold))
                                 Text(p.text).lineLimit(1)
                             }
                             .font(settings.fontStyle.swiftUIFont(size: small * 0.82, weight: .semibold))
@@ -450,7 +442,7 @@ struct PointsSurface: View {
                             .background(Capsule().fill(HaloPalette.amber.opacity(0.14)))
                         }
                         .buttonStyle(.plain)
-                        .help("Skipped — click to go back to it")
+                        .help("Skipped. Click to go back to it.")
                     }
                 }
                 .transition(.opacity)
@@ -531,9 +523,9 @@ struct CalibrationOverlay: View {
             }
             .frame(height: 30)
             .padding(.top, metrics.notch.height > 0 ? metrics.notch.height + 2 : 4)
-            Text("Drag so the crosshair sits right under your camera")
-                .font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(.white)
-            Text(screenName).font(.system(size: 11, weight: .medium, design: .rounded)).foregroundStyle(HaloPalette.inkTertiary)
+            Text("Drag so the crosshair sits right under your camera.")
+                .font(HaloType.sf(13, .semibold)).foregroundStyle(.white)
+            Text(screenName).font(HaloType.sf(11)).foregroundStyle(HaloPalette.inkTertiary)
             Spacer(minLength: 0)
             HStack(spacing: 8) {
                 Button("Reset") { OverlayController.shared.resetCalibration() }
@@ -559,10 +551,11 @@ struct CalibrationButtonStyle: ButtonStyle {
     var prominent: Bool
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .font(HaloType.sf(12, prominent ? .semibold : .medium))
             .foregroundStyle(prominent ? .black : .white)
-            .padding(.horizontal, 14).padding(.vertical, 6)
-            .background(Capsule().fill(prominent ? HaloPalette.accent : Color.white.opacity(configuration.isPressed ? 0.25 : 0.14)))
+            .padding(.horizontal, 14).frame(height: 26)
+            .background(Capsule().fill(prominent ? Color.white.opacity(configuration.isPressed ? 0.8 : 1)
+                                                 : Color.white.opacity(configuration.isPressed ? 0.2 : 0.1)))
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
     }
 }

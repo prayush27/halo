@@ -20,18 +20,18 @@ enum FollowMode: String, Codable, CaseIterable, Identifiable {
 
 /// Typeface family for the prompter text.
 enum PrompterFontStyle: String, Codable, CaseIterable, Identifiable {
-    /// SF Pro Rounded — friendly, compact, the default.
+    /// SF Pro Rounded: friendly, compact, the default.
     case rounded
-    /// New York — bookish, good for long-form reading.
+    /// New York: bookish, good for long-form reading.
     case serif
-    /// Verdana with generous tracking — wide, open letterforms that help dyslexic readers.
+    /// Verdana with generous tracking: wide, open letterforms that help dyslexic readers.
     case legible
     var id: String { rawValue }
     var label: String {
         switch self {
         case .rounded: "Rounded"
         case .serif: "Serif"
-        case .legible: "High legibility"
+        case .legible: "Legible"
         }
     }
 }
@@ -70,6 +70,8 @@ struct HaloSettings: Codable, Equatable {
     var showPace = true
     /// Show the rehearsal report window when a session ends.
     var showRehearsalReport = true
+    /// Play the launch animation (the ring around the camera blooming into the window) on a cold launch.
+    var playOpeningAnimation = true
 
     static let `default` = HaloSettings()
 }
@@ -101,6 +103,7 @@ extension HaloSettings {
         pick(.fontStyle, \.fontStyle)
         pick(.showPace, \.showPace)
         pick(.showRehearsalReport, \.showRehearsalReport)
+        pick(.playOpeningAnimation, \.playOpeningAnimation)
         if s.useDyslexiaFriendlyFont, (try? c.decodeIfPresent(PrompterFontStyle.self, forKey: .fontStyle)) == nil {
             s.fontStyle = .legible
         }

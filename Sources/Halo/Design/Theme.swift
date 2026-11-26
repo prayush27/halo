@@ -167,8 +167,8 @@ enum HaloMotion {
     /// Hover feedback.
     static let hover = Animation.easeOut(duration: 0.12)
 
-    // `HaloMotion.reduceMotion` is declared in Onboarding/OnboardingView.swift (move it here when that file
-    // is rewritten for v2).
+    /// True when the user turned on Reduce Motion (System Settings › Accessibility › Display).
+    static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     /// Honour Reduce Motion: returns nil (no animation) when the user asked for less motion.
     static func respecting(_ a: Animation) -> Animation? {
