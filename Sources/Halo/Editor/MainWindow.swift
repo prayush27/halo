@@ -2,30 +2,47 @@ import AppKit
 import SwiftUI
 import HaloCore
 
-/// Builds the script desk window: full-size content, hidden title, traffic lights over the console.
+/// Builds the main window: Home and the editor live in it (`MainRootView`). Full-size content, hidden title,
+/// traffic lights over the content. 1180×780 by default (DESIGN-v2 §7.2), min 980×640.
 @MainActor
 enum MainWindow {
     private(set) static weak var window: NSWindow?
+    static let defaultSize = NSSize(width: 1180, height: 780)
 
-    static func make(autosave: Bool = true) -> NSWindow {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 720),
+    /// The main window. With `autosave` (the app's one main window) it is created once and reused, so the
+    /// launch animation can prepare it (to know its frame) before AppDelegate shows it.
+    /// `editorOnly` hosts the bare editor (editor snapshots).
+    static func make(autosave: Bool = true, editorOnly: Bool = false) -> NSWindow {
+        if autosave, let w = window { return w }
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: defaultSize),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                          backing: .buffered, defer: false)
         w.title = "Halo"
         w.titleVisibility = .hidden
         w.titlebarAppearsTransparent = true
         w.titlebarSeparatorStyle = .none
-        w.backgroundColor = HaloColor.dynamicNS(light: 0xF4F2ED, dark: 0x0F0E0C)
+        w.backgroundColor = HaloColor.canvasNS
         w.isReleasedWhenClosed = false
         w.minSize = NSSize(width: 980, height: 640)
         w.collectionBehavior.insert(.fullScreenPrimary)
         w.tabbingMode = .disallowed
-        let host = NSHostingView(rootView: EditorView().environmentObject(AppModel.shared))
-        host.sizingOptions = [.minSize]
-        w.contentView = host
+        if editorOnly {
+            let host = NSHostingView(rootView: EditorView().environmentObject(AppModel.shared))
+            host.sizingOptions = [.minSize]
+            w.contentView = host
+        } else {
+            ReadingProgress.shared.install()
+            _ = MainNavigation.shared
+            let host = NSHostingView(rootView: MainRootView().environmentObject(AppModel.shared))
+            host.sizingOptions = [.minSize]
+            // Let the editor's SwiftUI `.toolbar` (if it adds one) become the window's real toolbar.
+            host.sceneBridgingOptions = [.toolbars]
+            w.contentView = host
+        }
+        w.setContentSize(defaultSize)
         w.center()
         if autosave {
-            w.setFrameAutosaveName("HaloScriptDesk")
+            w.setFrameAutosaveName("HaloMainWindow")
             window = w
         }
         return w
@@ -42,6 +59,8 @@ enum EditorSnapshots {
     static var requested: Bool { CommandLine.arguments.contains { $0.hasPrefix("--snapshot-editor=") } }
 
     static func runIfRequested() {
+        HomeSnapshots.runIfRequested()   // [Home] --snapshot-home=DIR
+        LaunchSnapshots.runIfRequested() // [Launch] --snapshot-launch=DIR
         guard let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--snapshot-editor=") }) else { return }
         let dir = URL(fileURLWithPath: String(arg.dropFirst("--snapshot-editor=".count)), isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -86,7 +105,7 @@ enum EditorSnapshots {
         model.documents = samples
         ScriptNotes.shared[samples[2].id] = "For the leadership sync · Thursday"
 
-        let w = MainWindow.make(autosave: false)
+        let w = MainWindow.make(autosave: false, editorOnly: true)
         w.setContentSize(NSSize(width: 1120, height: 680))
         w.center()
         w.orderFront(nil)
