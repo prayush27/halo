@@ -21,13 +21,8 @@ enum LaunchSequence {
         return settingsAllowsAnimation && (UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true)
     }
 
-    /// Settings ▸ "Play opening animation" (`HaloSettings.playOpeningAnimation`, owned by Settings/Onboarding).
-    /// Read by name so this compiles before and after that field lands; once it has, this can become
-    /// `AppModel.shared.settings.playOpeningAnimation`.
-    private static var settingsAllowsAnimation: Bool {
-        Mirror(reflecting: AppModel.shared.settings).children
-            .first { $0.label == "playOpeningAnimation" }?.value as? Bool ?? true
-    }
+    /// Settings ▸ "Play opening animation".
+    private static var settingsAllowsAnimation: Bool { AppModel.shared.settings.playOpeningAnimation }
 
     static func run(show: @escaping () -> Void) {
         let window = MainWindow.make()

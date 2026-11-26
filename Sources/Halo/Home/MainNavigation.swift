@@ -22,7 +22,7 @@ final class MainNavigation: ObservableObject {
 
     /// Set to true once the editor draws its own "‹ Scripts" button; hides the temporary one that
     /// `MainRootView` overlays so navigation works on its own.
-    @Published var editorHasBackButton = false
+    @Published var editorHasBackButton = true  // the editor toolbar has its own "‹ Scripts"
 
     var isHome: Bool { screen == .home }
 
