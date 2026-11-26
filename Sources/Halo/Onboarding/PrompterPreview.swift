@@ -3,13 +3,15 @@ import Carbon.HIToolbox
 import SwiftUI
 import HaloCore
 
-/// A self-playing prompter on a dark monitor well (sample text, advancing at a natural pace). Used in Settings.
-/// Renders the real `PrompterSurface` from Overlay/, so what you see is what the notch will show.
+/// A self-playing prompter hanging over a stand-in wallpaper (sample text, advancing at a natural pace). Used at
+/// the top of Settings › Prompter. Renders the real `PrompterSurface` from Overlay/, so what you see is what the
+/// notch will show.
 struct AnimatedPreview: View {
     var width: CGFloat
     var settings: HaloSettings = .default
     var notch = CGSize(width: 150, height: 26)
     var playing = true
+    var height: CGFloat = 176
     @State private var position = 9
     @State private var timer = Timer.publish(every: 0.38, on: .main, in: .common).autoconnect()
 
@@ -21,19 +23,21 @@ struct AnimatedPreview: View {
         var content = PrompterContent.sample(position: position)
         content.level = Float(0.25 + 0.2 * sin(Double(position)))
         content.followMode = s.followMode
-        let scale = min(1, (width - 24) / metrics.panelSize.width)
+        // Fit the whole prompter in the frame; it's the real size until it would overflow.
+        let scale = min(1, (width - 24) / metrics.panelSize.width, (height - 8) / metrics.panelSize.height)
         return ZStack(alignment: .top) {
-            Color(nsColor: NSColor(hex: 0x070706))
+            LinearGradient(colors: [Color(red: 0.15, green: 0.20, blue: 0.33), Color(red: 0.32, green: 0.25, blue: 0.38)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
             // The menu bar the prompter hangs from.
-            Rectangle().fill(Color.white.opacity(0.045)).frame(height: n.height * scale)
+            Rectangle().fill(Color.black.opacity(0.25)).frame(height: n.height * scale)
             PrompterSurface(content: content, metrics: metrics, expanded: true)
                 .scaleEffect(scale, anchor: .top)
                 .frame(width: metrics.panelSize.width * scale, height: metrics.panelSize.height * scale, alignment: .top)
         }
-        .frame(width: width, height: metrics.panelSize.height * scale + 10)
+        .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: HaloRadius.panel, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: HaloRadius.panel, style: .continuous).strokeBorder(Color.white.opacity(0.08)))
-        .environment(\.colorScheme, .dark)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Prompter preview")
         .onReceive(timer) { _ in
             guard playing else { return }
             let count = TextNormalizer.tokenize(PrompterContent.sampleBody).count
@@ -42,7 +46,7 @@ struct AnimatedPreview: View {
     }
 }
 
-/// Key names for keycaps. Covers every key a global shortcut can reasonably use (HotkeyStore's own
+/// Key names for shortcuts. Covers every key a global shortcut can reasonably use (HotkeyStore's own
 /// `KeyCombo.display` only names the defaults).
 enum ShortcutText {
     static func keys(for combo: KeyCombo) -> [String] {
@@ -125,106 +129,4 @@ extension NSWindow {
         contentView = host
         haloFit(size)
     }
-}
-
-/// A Halo slider: recessed well track, ink fill, a small machined thumb. Replaces the system slider, whose
-/// tint macOS ignores. Arrow keys adjust it via the accessibility action.
-struct HaloSlider<V: BinaryFloatingPoint>: View where V.Stride: BinaryFloatingPoint {
-    @Binding var value: V
-    var range: ClosedRange<V>
-    var step: V
-    @State private var dragging = false
-    @State private var hover = false
-
-    var body: some View {
-        GeometryReader { g in
-            let w = g.size.width, thumb: CGFloat = 14
-            let t = CGFloat((value - range.lowerBound) / (range.upperBound - range.lowerBound))
-            let x = (w - thumb) * max(0, min(1, t))
-            ZStack(alignment: .leading) {
-                Capsule().fill(HaloColor.well).frame(height: 4)
-                    .overlay(Capsule().strokeBorder(HaloColor.hairline, lineWidth: 0.5))
-                Capsule().fill(HaloColor.ink.opacity(0.8)).frame(width: x + thumb / 2, height: 4)
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(HaloColor.raised)
-                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(hover || dragging ? HaloColor.hairlineStrong : HaloColor.hairline))
-                    .overlay(Rectangle().fill(dragging ? HaloColor.cue : HaloColor.inkTertiary).frame(width: 1.5, height: 6))
-                    .shadow(color: .black.opacity(0.16), radius: 1, y: 1)
-                    .frame(width: thumb, height: thumb)
-                    .offset(x: x)
-            }
-            .frame(height: g.size.height)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { d in
-                    dragging = true
-                    set(V(max(0, min(1, (d.location.x - thumb / 2) / (w - thumb)))))
-                }
-                .onEnded { _ in dragging = false })
-            .onHover { hover = $0 }
-        }
-        .frame(height: 18)
-        .accessibilityElement()
-        .accessibilityValue(Text("\(Double(value), specifier: "%.0f")"))
-        .accessibilityAdjustableAction { dir in
-            switch dir {
-            case .increment: value = min(range.upperBound, value + step)
-            case .decrement: value = max(range.lowerBound, value - step)
-            @unknown default: break
-            }
-        }
-    }
-
-    private func set(_ t: V) {
-        let raw = range.lowerBound + t * (range.upperBound - range.lowerBound)
-        let snapped = (raw / step).rounded() * step
-        value = min(range.upperBound, max(range.lowerBound, snapped))
-    }
-}
-
-/// A pop-up choice drawn as a Halo control (the SwiftUI Menu on macOS drops custom label styling).
-struct PopUpChoice: View {
-    struct Item { var title: String; var checked: Bool; var separatorBefore = false; var action: () -> Void }
-    var value: String
-    var items: () -> [Item]
-    @State private var hover = false
-
-    var body: some View {
-        Button {
-            let menu = NSMenu()
-            for item in items() {
-                if item.separatorBefore { menu.addItem(.separator()) }
-                let mi = ClosureMenuItem(title: item.title, action: item.action)
-                mi.state = item.checked ? .on : .off
-                menu.addItem(mi)
-            }
-            menu.popUp(positioning: menu.items.first { $0.state == .on }, at: NSEvent.mouseLocation, in: nil)
-        } label: {
-            HStack(spacing: 8) {
-                Text(value).font(HaloType.ui(12.5, .medium)).foregroundStyle(HaloColor.ink).lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(HaloColor.inkTertiary)
-            }
-            .padding(.horizontal, 10).frame(height: 26)
-            .frame(maxWidth: 250).fixedSize()
-            .background(RoundedRectangle(cornerRadius: HaloRadius.control, style: .continuous).fill(HaloColor.raised)
-                .overlay(RoundedRectangle(cornerRadius: HaloRadius.control, style: .continuous)
-                    .strokeBorder(hover ? HaloColor.hairlineStrong : HaloColor.hairline))
-                .shadow(color: .black.opacity(0.05), radius: 0, y: 1))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { h in withAnimation(HaloMotion.hover) { hover = h } }
-    }
-}
-
-private final class ClosureMenuItem: NSMenuItem {
-    private let run: () -> Void
-    init(title: String, action: @escaping () -> Void) {
-        run = action
-        super.init(title: title, action: #selector(fire), keyEquivalent: "")
-        target = self
-    }
-    required init(coder: NSCoder) { fatalError() }
-    @objc private func fire() { run() }
 }

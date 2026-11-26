@@ -1,32 +1,32 @@
 import AppKit
+import AVFoundation
 import Carbon.HIToolbox
 import Speech
 import SwiftUI
 
-// Settings: "the rack". A console sidebar of numbered channels on the left, a dark monitor with the live
-// prompter on the right, and under it one rack unit (a single panel of rows) per section.
+// Settings (DESIGN-v2 §7.4). A native-feeling macOS 26 settings window: an inset sidebar of panes with
+// plain SF Symbols, a pane title, and grouped panels of 44 pt rows (label left, native control right).
+// The Prompter pane opens with the real prompter, live, hanging over a stand-in wallpaper.
 
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case following, text, display, session, privacy, shortcuts
+    case prompter, voice, slides, shortcuts, privacy
     var id: String { rawValue }
-    var slate: String {
-        switch self {
-        case .following: "Following"
-        case .text: "Text"
-        case .display: "Display"
-        case .session: "Session"
-        case .privacy: "Privacy"
-        case .shortcuts: "Shortcuts"
-        }
-    }
     var title: String {
         switch self {
-        case .following: "How Halo keeps your place"
-        case .text: "What the prompter looks like"
-        case .display: "Where it hangs"
-        case .session: "While you're live"
-        case .privacy: "Who can see it"
-        case .shortcuts: "Keys that work from any app"
+        case .prompter: "Prompter"
+        case .voice: "Voice"
+        case .slides: "Slides"
+        case .shortcuts: "Shortcuts"
+        case .privacy: "Privacy"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .prompter: "text.alignleft"
+        case .voice: "waveform"
+        case .slides: "play.rectangle"
+        case .shortcuts: "keyboard"
+        case .privacy: "eye.slash"
         }
     }
 }
@@ -34,44 +34,40 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @State private var section: SettingsSection
-    @State private var screens: [ScreenOption] = ScreenOption.all()
-    @ObservedObject private var hidden = InvisibilityResultStore.shared
     var previewPlaying = true
 
-    init(section: SettingsSection = .following, previewPlaying: Bool = true) {
+    init(section: SettingsSection = .prompter, previewPlaying: Bool = true) {
         _section = State(initialValue: section)
         self.previewPlaying = previewPlaying
     }
 
-    static let size = CGSize(width: 720, height: 620)
-    private var s: Binding<HaloSettings> { $model.settings }
+    static let size = CGSize(width: 820, height: 600)
+    static let sidebarWidth: CGFloat = 212
 
     var body: some View {
         HStack(spacing: 0) {
-            sidebar
-            HaloRule(vertical: true)
-            VStack(alignment: .leading, spacing: 0) {
-                monitor
-                ScrollView {
-                    VStack(alignment: .leading, spacing: HaloSpace.m) {
-                        Text(section.title).haloText(.heading).foregroundStyle(HaloColor.ink)
-                        content
-                    }
-                    .padding(.horizontal, HaloSpace.xl).padding(.top, HaloSpace.l).padding(.bottom, HaloSpace.xl)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            SettingsSidebar(selection: $section)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text(section.title).haloText(.title).foregroundStyle(HaloColor.ink)
+                        .accessibilityAddTraits(.isHeader)
+                    pane
                 }
-                .scrollIndicators(.never)
+                .padding(.horizontal, 28).padding(.top, 44).padding(.bottom, 28)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(HaloColor.canvas)
+            .scrollIndicators(.automatic)
+            .id(section) // each pane starts at the top
         }
         .frame(width: Self.size.width, height: Self.size.height)
         .background(HaloColor.canvas)
         .background(WindowConfigurator { [section, previewPlaying] w in
-            // AppDelegate builds a plain titled window; reshape it once into Halo's edge-to-edge console window.
+            // AppDelegate builds a plain titled window; reshape it once into an edge-to-edge settings window.
             guard !w.styleMask.contains(.fullSizeContentView) else { return }
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
             w.isMovableByWindowBackground = true
+            w.backgroundColor = HaloColor.canvasNS
             DispatchQueue.main.async {
                 w.styleMask.insert(.fullSizeContentView)
                 w.haloSetContent(SettingsView(section: section, previewPlaying: previewPlaying)
@@ -79,173 +75,258 @@ struct SettingsView: View {
             }
         })
         .ignoresSafeArea()
+    }
+
+    @ViewBuilder private var pane: some View {
+        switch section {
+        case .prompter: PrompterPane(previewPlaying: previewPlaying)
+        case .voice: VoicePane()
+        case .slides: SlidesPane()
+        case .shortcuts: ShortcutsPane()
+        case .privacy: PrivacyPane()
+        }
+    }
+}
+
+// MARK: - Sidebar
+
+private struct SettingsSidebar: View {
+    @Binding var selection: SettingsSection
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Color.clear.frame(height: 44) // traffic lights
+            ForEach(SettingsSection.allCases) { sec in
+                SidebarRow(section: sec, selected: sec == selection) { selection = sec }
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 10)
+        .frame(width: SettingsView.sidebarWidth)
+        .frame(maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(scheme == .dark ? Color(white: 0.115) : Color(white: 0.955))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(HaloColor.hairline, lineWidth: scheme == .dark ? 1 : 0.5))
+                .padding(8)
+        )
+    }
+}
+
+private struct SidebarRow: View {
+    var section: SettingsSection
+    var selected: Bool
+    var action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: section.symbol).font(.system(size: 12.5, weight: .medium)).frame(width: 18)
+                    .foregroundStyle(selected ? HaloColor.ink : HaloColor.inkSecondary)
+                Text(section.title).font(HaloType.sf(13, selected ? .semibold : .regular)).foregroundStyle(HaloColor.ink)
+                Spacer()
+            }
+            .padding(.horizontal, 10).frame(height: 30)
+            .background {
+                RoundedRectangle(cornerRadius: HaloRadius.control, style: .continuous)
+                    .fill(HaloColor.ink.opacity(selected ? 0.07 : (hover ? 0.035 : 0)))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+// MARK: - Building blocks
+
+/// A grouped panel: rows separated by inset hairlines, an optional heading above and a caption below.
+struct SettingsGroup<Rows: View>: View {
+    var heading: String?
+    var footer: String?
+    @ViewBuilder var rows: Rows
+
+    init(_ heading: String? = nil, footer: String? = nil, @ViewBuilder rows: () -> Rows) {
+        self.heading = heading; self.footer = footer; self.rows = rows()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let heading {
+                Text(heading).font(HaloType.sf(13, .semibold)).foregroundStyle(HaloColor.ink)
+                    .padding(.leading, 2).padding(.top, 4)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            VStack(spacing: 0) {
+                _VariadicView.Tree(DividedRows()) { rows }
+            }
+            .haloSurface(.panel)
+            if let footer {
+                Text(footer).haloText(.caption).foregroundStyle(HaloColor.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 2)
+            }
+        }
+    }
+}
+
+/// Puts an inset hairline between every pair of rows.
+private struct DividedRows: _VariadicView_MultiViewRoot {
+    func body(children: _VariadicView.Children) -> some View {
+        let last = children.last?.id
+        ForEach(children) { child in
+            child
+            if child.id != last { HaloRule().padding(.leading, HaloSpace.l) }
+        }
+    }
+}
+
+/// One 44 pt row: label on the left, control on the right.
+struct SettingsRow<Control: View>: View {
+    var label: String
+    var detail: String?
+    @ViewBuilder var control: Control
+    init(_ label: String, detail: String? = nil, @ViewBuilder control: () -> Control) {
+        self.label = label; self.detail = detail; self.control = control()
+    }
+    var body: some View {
+        HStack(spacing: HaloSpace.m) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label).font(HaloType.sf(13)).foregroundStyle(HaloColor.ink)
+                if let detail {
+                    Text(detail).haloText(.caption).foregroundStyle(HaloColor.inkSecondary).lineLimit(2)
+                }
+            }
+            Spacer(minLength: HaloSpace.s)
+            control
+        }
+        .settingsRowPadding()
+    }
+}
+
+/// A switch row.
+struct SettingsToggle: View {
+    var label: String
+    @Binding var isOn: Bool
+    init(_ label: String, isOn: Binding<Bool>) { self.label = label; _isOn = isOn }
+    var body: some View {
+        Toggle(label, isOn: $isOn).toggleStyle(.halo).settingsRowPadding()
+    }
+}
+
+extension View {
+    func settingsRowPadding() -> some View {
+        padding(.horizontal, HaloSpace.l).padding(.vertical, 6).frame(minHeight: 44)
+    }
+}
+
+/// A native slider tinted ink, with its value as quiet tabular text beside it.
+struct SettingsSlider<V: BinaryFloatingPoint>: View where V.Stride: BinaryFloatingPoint {
+    @Binding var value: V
+    var range: ClosedRange<V>
+    var step: V
+    var format: (V) -> String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            // No `step:` here: AppKit draws tick marks for stepped sliders. Snap in the binding instead.
+            Slider(value: Binding(get: { value }, set: { v in
+                let snapped = ((v - range.lowerBound) / step).rounded() * step + range.lowerBound
+                let clamped = min(range.upperBound, max(range.lowerBound, snapped))
+                if clamped != value { value = clamped }
+            }), in: range)
+                .controlSize(.small)
+                .tint(HaloColor.ink)
+                .frame(width: 200)
+                .labelsHidden()
+            Text(format(value)).font(HaloType.numeric(12)).foregroundStyle(HaloColor.inkSecondary)
+                .frame(width: 52, alignment: .trailing)
+        }
+    }
+}
+
+// MARK: - Prompter
+
+private struct PrompterPane: View {
+    @EnvironmentObject var model: AppModel
+    var previewPlaying: Bool
+    @State private var screens: [ScreenOption] = ScreenOption.all()
+    private var s: Binding<HaloSettings> { $model.settings }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            // Measured, not computed: a visible scroll bar takes some of the column.
+            GeometryReader { g in
+                AnimatedPreview(width: g.size.width, settings: model.settings,
+                                notch: CameraAnchor.notchRect(OverlayController.shared.targetScreen())?.size ?? .zero,
+                                playing: previewPlaying)
+                    .animation(HaloMotion.respecting(HaloMotion.settle), value: model.settings)
+            }
+            .frame(height: 176)
+
+            SettingsGroup {
+                SettingsRow("Text size") { SettingsSlider(value: s.fontSize, range: 14...56, step: 1) { "\(Int($0)) pt" } }
+                SettingsRow("Typeface") {
+                    HaloSegmented(selection: Binding(get: { model.settings.fontStyle }, set: {
+                        model.settings.fontStyle = $0
+                        model.settings.useDyslexiaFriendlyFont = ($0 == .legible)
+                    }), options: [.init(.rounded, "Rounded"), .init(.serif, "Serif"), .init(.legible, "Legible")], compact: true)
+                }
+                SettingsRow("Width") { SettingsSlider(value: s.width, range: 320...1100, step: 10) { "\(Int($0)) pt" } }
+                SettingsRow("Lines") {
+                    HStack(spacing: 6) {
+                        Text("\(model.settings.visibleLines)").font(HaloType.numeric(13)).foregroundStyle(HaloColor.ink)
+                        Stepper("Lines", value: s.visibleLines, in: 1...8).labelsHidden().controlSize(.small)
+                    }
+                }
+                SettingsRow("Background") {
+                    SettingsSlider(value: s.backgroundOpacity, range: 0.4...1, step: 0.05) { "\(Int(($0 * 100).rounded()))%" }
+                }
+            }
+
+            SettingsGroup {
+                SettingsToggle("Show elapsed time", isOn: s.showTimer)
+                SettingsToggle("Show speaking pace", isOn: s.showPace)
+                SettingsToggle("Mirror text for a beam-splitter glass", isOn: s.mirror)
+            }
+
+            SettingsGroup("Position",
+                          footer: "Using an external webcam, or a screen without a notch? Calibrate, then drag the prompter right under the camera. Halo remembers the spot for each display.") {
+                SettingsRow("Display") {
+                    Picker("Display", selection: Binding(get: { model.settings.displayID.map(Int64.init) ?? -1 },
+                                                         set: { model.settings.displayID = $0 < 0 ? nil : UInt32($0) })) {
+                        Text("Automatic (built-in camera)").tag(Int64(-1))
+                        Divider()
+                        ForEach(screens) { o in Text(o.label).tag(Int64(o.id)) }
+                    }
+                    .labelsHidden().pickerStyle(.menu).fixedSize()
+                }
+                SettingsRow("Position", detail: placementSummary) {
+                    HStack(spacing: HaloSpace.s) {
+                        if hasCustomPlacement {
+                            Button("Reset") {
+                                model.settings.placements[OverlayController.shared.targetScreen().uuidString] = nil
+                            }
+                            .buttonStyle(HaloButtonStyle(kind: .quiet, compact: true))
+                        }
+                        Button("Calibrate…") { OverlayController.shared.beginCalibration() }
+                            .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
+                    }
+                }
+            }
+
+            SettingsGroup {
+                SettingsToggle("Show a rehearsal report when you stop", isOn: s.showRehearsalReport)
+                SettingsToggle("Play opening animation", isOn: s.playOpeningAnimation)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
             screens = ScreenOption.all()
         }
-    }
-
-    // MARK: Sidebar
-
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Spacer().frame(height: 46) // traffic lights
-            Text("Settings").font(HaloType.display(26)).tracking(-0.3).foregroundStyle(HaloColor.ink)
-                .padding(.leading, 20).padding(.bottom, HaloSpace.l)
-            SlateLabel("Channels").padding(.leading, 20).padding(.bottom, HaloSpace.s)
-            VStack(spacing: 2) {
-                ForEach(Array(SettingsSection.allCases.enumerated()), id: \.element) { i, sec in
-                    ChannelRow(index: i + 1, label: sec.slate, selected: sec == section) { section = sec }
-                }
-            }
-            .padding(.horizontal, 10)
-            Spacer()
-            VStack(alignment: .leading, spacing: 4) {
-                SlateLabel("Free · no account")
-                Text("Nothing you say leaves this Mac.").font(HaloType.ui(11)).foregroundStyle(HaloColor.inkTertiary)
-            }
-            .padding(20)
-        }
-        .frame(width: 188)
-        .frame(maxHeight: .infinity)
-        .background(HaloColor.chrome)
-    }
-
-    // MARK: Monitor
-
-    private var monitor: some View {
-        let notch = CameraAnchor.notchRect(OverlayController.shared.targetScreen())?.size ?? .zero
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                SlateLabel("Monitor")
-                Spacer()
-                SlateLabel("\(Int(model.settings.fontSize)) pt · \(model.settings.visibleLines) lines · \(Int(model.settings.width)) wide")
-            }
-            AnimatedPreview(width: Self.size.width - 188 - 1 - 2 * HaloSpace.xl, settings: model.settings, notch: notch,
-                            playing: previewPlaying)
-                .animation(HaloMotion.respecting(HaloMotion.settle), value: model.settings)
-        }
-        .padding(.horizontal, HaloSpace.xl).padding(.top, 40).padding(.bottom, HaloSpace.s)
-    }
-
-    @ViewBuilder private var content: some View {
-        switch section {
-        case .following: following
-        case .text: text
-        case .display: display
-        case .session: session
-        case .privacy: privacy
-        case .shortcuts: shortcuts
-        }
-    }
-
-    // MARK: Following
-
-    private var following: some View {
-        RackUnit(footer: followFooter) {
-            RackRow("Mode") {
-                HaloSegmented(selection: s.followMode, options: [
-                    .init(.voice, "Voice"), .init(.autoScroll, "Steady"), .init(.manual, "Manual"),
-                ], compact: true)
-            }
-            if model.settings.followMode == .autoScroll {
-                RackRule()
-                RackRow("Steady speed") {
-                    RackSlider(value: s.autoScrollWPM, range: 80...220, step: 5) { "\(Int($0)) wpm" }
-                }
-                RackRule()
-                RackRow("Hold after silence") {
-                    RackSlider(value: s.silenceHold, range: 0.3...2.0, step: 0.1) { String(format: "%.1f s", $0) }
-                }
-            }
-            RackRule()
-            RackRow("Language") {
-                PopUpChoice(value: languageName) {
-                    let m = model
-                    let current = m.settings.localeIdentifier
-                    return [.init(title: systemLanguageName, checked: current == nil) { m.settings.localeIdentifier = nil }]
-                        + LanguageOption.all.enumerated().map { i, o in
-                            .init(title: o.name, checked: current == o.id, separatorBefore: i == 0) { m.settings.localeIdentifier = o.id }
-                        }
-                }
-            }
-        }
-    }
-
-    private var systemLanguageName: String {
-        "System (\(Locale.current.localizedString(forIdentifier: Locale.current.identifier) ?? "default"))"
-    }
-    private var languageName: String {
-        guard let id = model.settings.localeIdentifier else { return systemLanguageName }
-        return LanguageOption.all.first { $0.id == id }?.name ?? id
-    }
-
-    private var followFooter: String {
-        switch model.settings.followMode {
-        case .voice: "Halo follows you word by word, waits when you pause, and catches up when you skip ahead. Click any word to jump there."
-        case .autoScroll: "Scrolls at a steady pace while you talk, and holds when you go quiet."
-        case .manual: "You drive: trackpad, arrow keys, or click a word. The mic stays off."
-        }
-    }
-
-    // MARK: Text
-
-    private var text: some View {
-        RackUnit(footer: "Mirror flips the text for beam-splitter glass rigs. Everyone else leaves it off.") {
-            RackRow("Typeface") {
-                HaloSegmented(selection: Binding(get: { model.settings.fontStyle }, set: {
-                    model.settings.fontStyle = $0
-                    model.settings.useDyslexiaFriendlyFont = ($0 == .legible)
-                }), options: [.init(.rounded, "Rounded"), .init(.serif, "Serif"), .init(.legible, "Legible")], compact: true)
-            }
-            RackRule()
-            RackRow("Size") { RackSlider(value: s.fontSize, range: 14...56, step: 1) { "\(Int($0)) pt" } }
-            RackRule()
-            RackRow("Width") { RackSlider(value: s.width, range: 320...1100, step: 10) { "\(Int($0)) pt" } }
-            RackRule()
-            RackRow("Visible lines") { RackStepper(value: s.visibleLines, range: 1...8) }
-            RackRule()
-            RackRow("Background") {
-                RackSlider(value: s.backgroundOpacity, range: 0.4...1, step: 0.05) { "\(Int(($0 * 100).rounded()))%" }
-            }
-            RackRule()
-            Toggle("Mirror text", isOn: s.mirror).toggleStyle(.halo).rackPadding()
-        }
-    }
-
-    // MARK: Display
-
-    private var display: some View {
-        RackUnit(footer: "External webcam, or a screen without a notch? Calibrate, then drag the prompter right under the camera. Halo remembers the spot for each display.") {
-            RackRow("Show on") {
-                PopUpChoice(value: screenName) {
-                    let m = model
-                    let current = m.settings.displayID
-                    return [.init(title: "Automatic (built-in camera)", checked: current == nil) { m.settings.displayID = nil }]
-                        + screens.enumerated().map { i, o in
-                            .init(title: o.label, checked: current == o.id, separatorBefore: i == 0) { m.settings.displayID = o.id }
-                        }
-                }
-            }
-            RackRule()
-            RackRow("Position") {
-                HStack(spacing: HaloSpace.s) {
-                    Text(placementSummary).font(HaloType.mono(11.5)).foregroundStyle(HaloColor.inkSecondary)
-                    if hasCustomPlacement {
-                        Button("Reset") {
-                            model.settings.placements[OverlayController.shared.targetScreen().uuidString] = nil
-                        }
-                        .buttonStyle(HaloButtonStyle(kind: .quiet, compact: true))
-                    }
-                    Button("Calibrate…") { OverlayController.shared.beginCalibration() }
-                        .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
-                }
-            }
-        }
-    }
-
-    private var screenName: String {
-        guard let id = model.settings.displayID else { return "Automatic (built-in camera)" }
-        return screens.first { $0.id == id }?.label ?? "Display not connected"
     }
 
     private var hasCustomPlacement: Bool {
@@ -258,98 +339,178 @@ struct SettingsView: View {
         guard let p = model.settings.placements[screen.uuidString], p != Placement() else {
             return screen.hasNotch ? "Under the notch" : "Top centre"
         }
-        return p.dy > 2 ? "Custom, floating \(Int(p.dy)) pt down" : "Custom, \(Int(p.dx)) pt off centre"
+        return p.dy > 2 ? "\(Int(p.dy)) pt below the top" : "\(Int(abs(p.dx))) pt \(p.dx < 0 ? "left" : "right") of centre"
+    }
+}
+
+// MARK: - Voice
+
+private struct VoicePane: View {
+    @EnvironmentObject var model: AppModel
+    @StateObject private var mic = MicTester()
+    private var s: Binding<HaloSettings> { $model.settings }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup(footer: followFooter) {
+                SettingsRow("Follow") {
+                    HaloSegmented(selection: s.followMode, options: [
+                        .init(.voice, "Voice"), .init(.autoScroll, "Steady"), .init(.manual, "Manual"),
+                    ], compact: true)
+                }
+                if model.settings.followMode == .autoScroll {
+                    SettingsRow("Pace") {
+                        SettingsSlider(value: s.autoScrollWPM, range: 80...220, step: 5) { "\(Int($0)) wpm" }
+                    }
+                    SettingsRow("Wait after a pause") {
+                        SettingsSlider(value: s.silenceHold, range: 0.3...2.0, step: 0.1) { String(format: "%.1f s", $0) }
+                    }
+                }
+            }
+
+            SettingsGroup(footer: "Speech is recognised on this Mac. Nothing you say is recorded or sent anywhere.") {
+                SettingsRow("Microphone", detail: mic.name) {
+                    HStack(spacing: 12) {
+                        if mic.running {
+                            HaloLevelMeter(level: mic.level, segments: 12, segmentSize: CGSize(width: 5, height: 5))
+                        }
+                        Button(mic.running ? "Stop" : "Test") { mic.running ? mic.stop() : mic.start() }
+                            .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
+                            .disabled(mic.denied)
+                    }
+                }
+                SettingsRow("Language") {
+                    Picker("Language", selection: Binding(get: { model.settings.localeIdentifier ?? "" },
+                                                          set: { model.settings.localeIdentifier = $0.isEmpty ? nil : $0 })) {
+                        Text(systemLanguageName).tag("")
+                        Divider()
+                        ForEach(LanguageOption.all) { o in Text(o.name).tag(o.id) }
+                    }
+                    .labelsHidden().pickerStyle(.menu).fixedSize()
+                }
+            }
+        }
+        .onDisappear { mic.stop() }
     }
 
-    // MARK: Session
+    private var systemLanguageName: String {
+        "System (\(Locale.current.localizedString(forIdentifier: Locale.current.identifier) ?? "default"))"
+    }
 
-    private var session: some View {
-        RackUnit(footer: "The report shows run time, pace and filler words. It's worked out on this Mac and never saved to disk.") {
-            Toggle("Show the timer", isOn: s.showTimer).toggleStyle(.halo).rackPadding()
-            RackRule()
-            Toggle("Show speaking pace", isOn: s.showPace).toggleStyle(.halo).rackPadding()
-            RackRule()
-            Toggle("Show the rehearsal report when I cut", isOn: s.showRehearsalReport).toggleStyle(.halo).rackPadding()
+    private var followFooter: String {
+        switch model.settings.followMode {
+        case .voice: "Halo follows you word by word, waits when you pause, and catches up when you skip ahead. Click any word to jump there."
+        case .autoScroll: "Scrolls at a steady pace while you talk, and waits when you go quiet."
+        case .manual: "You move it with the trackpad, the arrow keys, or by clicking a word. The microphone stays off."
+        }
+    }
+}
+
+/// Runs the microphone only while you're testing it, so Settings never listens on its own.
+@MainActor
+final class MicTester: ObservableObject {
+    @Published var level: Float = 0
+    @Published var running = false
+    private var capture: MicrophoneCapture?
+
+    var name: String { AVCaptureDevice.default(for: .audio)?.localizedName ?? "No microphone found" }
+    var denied: Bool {
+        let s = AVCaptureDevice.authorizationStatus(for: .audio)
+        return s == .denied || s == .restricted
+    }
+
+    func start() {
+        guard capture == nil else { return }
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .audio) { ok in
+                DispatchQueue.main.async { MainActor.assumeIsolated { if ok { self.start() } } }
+            }
+            return
+        }
+        let cap = MicrophoneCapture()
+        let meter = LevelMeter()
+        do {
+            try cap.start(buffers: { [weak self] buffer in
+                guard let l = meter.process(buffer) else { return }
+                Task { @MainActor in self?.level = l }
+            }, events: { _ in })
+            capture = cap
+            running = true
+        } catch {
+            running = false
         }
     }
 
-    // MARK: Privacy
+    func stop() {
+        capture?.stop(); capture = nil
+        running = false; level = 0
+    }
+}
 
-    private var privacy: some View {
-        RackUnit(footer: "Apple doesn't promise every app respects this, so run the check before you present. Speech is recognised on this Mac. Halo has no account and uploads nothing.") {
-            Toggle("Hide from screen shares and recordings", isOn: s.hideFromScreenShare).toggleStyle(.halo).rackPadding()
-            RackRule()
-            RackRow("Last check") {
-                HStack(spacing: HaloSpace.s) {
-                    lastCheck
-                    Button("Check now") { InvisibilityCheck.runAndPresent() }
+// MARK: - Slides
+
+private struct SlidesPane: View {
+    @ObservedObject private var slides = SlideSync.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup(footer: "When a Keynote or PowerPoint slideshow is playing, the prompter jumps to the notes for the slide on screen.") {
+                SettingsToggle("Follow Keynote and PowerPoint", isOn: Binding(get: { slides.isFollowing }, set: { on in
+                    if on != slides.isFollowing { slides.toggle() }
+                }))
+                if slides.isFollowing {
+                    SettingsRow("Status") {
+                        Text(slides.status).font(HaloType.sf(12)).foregroundStyle(HaloColor.inkSecondary)
+                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: 320, alignment: .trailing)
+                    }
+                }
+            }
+
+            SettingsGroup("Slide notes", footer: "Turns the presenter notes of the open deck into a new script, one paragraph per slide.") {
+                SettingsRow("Keynote") {
+                    Button("Import notes") { Task { await SlideSync.shared.importOpenDeck(from: .keynote) } }
+                        .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
+                }
+                SettingsRow("PowerPoint") {
+                    Button("Import notes") { Task { await SlideSync.shared.importOpenDeck(from: .powerpoint) } }
                         .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
                 }
             }
         }
     }
-
-    @ViewBuilder private var lastCheck: some View {
-        if let r = hidden.last {
-            HStack(spacing: 6) {
-                Text(InvisibilityResultView.word(for: r.verdict))
-                    .font(HaloType.ui(12.5, .semibold))
-                    .foregroundStyle(r.verdict == .hidden ? HaloColor.covered : HaloColor.skipped)
-                Text(r.date.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
-                    .font(HaloType.mono(11)).foregroundStyle(HaloColor.inkTertiary)
-            }
-        } else {
-            Text("Not run yet").font(HaloType.ui(12.5)).foregroundStyle(HaloColor.inkTertiary)
-        }
-    }
-
-    // MARK: Shortcuts
-
-    private var shortcuts: some View {
-        ShortcutsRack()
-    }
 }
 
 // MARK: - Shortcuts
 
-private struct ShortcutsRack: View {
+private struct ShortcutsPane: View {
     @State private var recording: HotkeyAction?
     @State private var revision = 0
 
-    static func label(_ a: HotkeyAction) -> String {
-        switch a {
-        case .startStop: "Go live / cut"
-        case .pauseResume: "Hold / resume"
-        case .back: "Back a sentence"
-        case .forward: "Forward a sentence"
-        case .restart: "From the top"
-        }
-    }
-
     var body: some View {
-        RackUnit(footer: "These work while Zoom or Keynote is in front. Click a shortcut, then press the new keys. ⌫ turns it off, esc cancels.") {
-            ForEach(Array(HotkeyAction.allCases.enumerated()), id: \.element) { i, a in
-                if i > 0 { RackRule() }
-                RackRow(Self.label(a)) {
-                    HStack(spacing: HaloSpace.s) {
-                        if GlobalHotkeys.shared.conflicts.contains(a) {
-                            Text("Taken by another app").font(HaloType.ui(11)).foregroundStyle(HaloColor.skipped)
+        VStack(alignment: .leading, spacing: 12) {
+            SettingsGroup(footer: "These work in any app, even with Zoom or Keynote in front. Click a shortcut and press the new keys. Delete turns it off. Esc cancels.") {
+                ForEach(HotkeyAction.allCases, id: \.self) { a in
+                    SettingsRow(ShortcutRecorder.label(a)) {
+                        HStack(spacing: HaloSpace.s) {
+                            if GlobalHotkeys.shared.conflicts.contains(a) {
+                                Text("Used by another app").haloText(.caption).foregroundStyle(HaloColor.skipped)
+                            }
+                            ShortcutRecorder(action: a, recording: $recording) { revision += 1 }
                         }
-                        ShortcutRecorder(action: a, recording: $recording) { revision += 1 }
                     }
                 }
             }
-        }
-        .id(revision)
-        HStack {
-            Spacer()
-            Button("Restore the defaults") { HotkeyStore.resetToDefaults(); revision += 1 }
-                .buttonStyle(HaloButtonStyle(kind: .quiet, compact: true))
+            .id(revision)
+            HStack {
+                Spacer()
+                Button("Restore defaults") { HotkeyStore.resetToDefaults(); revision += 1 }
+                    .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
+            }
         }
     }
 }
 
-/// Shows a global shortcut as keycaps; click to record a new one.
+/// A global shortcut shown as plain text ("⌥ Space"), like a menu. Click to record a new one.
 struct ShortcutRecorder: View {
     var action: HotkeyAction
     @Binding var recording: HotkeyAction?
@@ -359,27 +520,44 @@ struct ShortcutRecorder: View {
 
     private var isRecording: Bool { recording == action }
 
+    static func label(_ a: HotkeyAction) -> String {
+        switch a {
+        case .startStop: "Go live or stop"
+        case .pauseResume: "Pause or resume"
+        case .back: "Back a sentence"
+        case .forward: "Next sentence"
+        case .restart: "Start over"
+        }
+    }
+
+    /// "⌥ Space", "⌘↩", "⌃⌥P": modifiers run together, a space before a spelled-out key name.
+    static func text(_ combo: KeyCombo) -> String {
+        let keys = ShortcutText.keys(for: combo)
+        let key = keys.last ?? ""
+        return keys.dropLast().joined() + (key.count > 1 ? " " : "") + key
+    }
+
     var body: some View {
         Button {
             isRecording ? stop() : start()
         } label: {
-            HStack(spacing: 2) {
+            Group {
                 if isRecording {
-                    Text("Press keys…").font(HaloType.mono(11, .medium)).foregroundStyle(HaloColor.cueInk)
-                        .padding(.horizontal, 4)
+                    Text("Type a shortcut").foregroundStyle(HaloColor.inkSecondary)
                 } else if let combo = HotkeyStore.binding(for: action) {
-                    ForEach(Array(ShortcutText.keys(for: combo).enumerated()), id: \.offset) { _, k in Keycap(k) }
+                    Text(Self.text(combo)).foregroundStyle(HaloColor.ink)
                 } else {
-                    Text("Off").font(HaloType.mono(11)).foregroundStyle(HaloColor.inkTertiary).padding(.horizontal, 4)
+                    Text("None").foregroundStyle(HaloColor.inkTertiary)
                 }
             }
-            .frame(minWidth: 92, minHeight: 26, alignment: .trailing)
-            .padding(.horizontal, 5)
+            .font(HaloType.sf(13))
+            .padding(.horizontal, 10)
+            .frame(minWidth: 110, minHeight: 26, alignment: .trailing)
             .background {
                 RoundedRectangle(cornerRadius: HaloRadius.control, style: .continuous)
-                    .fill(isRecording ? HaloColor.cueWash : (hover ? HaloColor.ink.opacity(0.05) : .clear))
+                    .fill(isRecording || hover ? HaloColor.well : .clear)
                     .overlay(RoundedRectangle(cornerRadius: HaloRadius.control, style: .continuous)
-                        .strokeBorder(isRecording ? HaloColor.cue : .clear, lineWidth: 1))
+                        .strokeBorder(isRecording ? HaloColor.ink.opacity(0.55) : .clear, lineWidth: 1.5))
             }
             .contentShape(Rectangle())
         }
@@ -387,7 +565,7 @@ struct ShortcutRecorder: View {
         .onHover { hover = $0 }
         .onChange(of: recording) { _, r in if r != action { removeMonitor() } }
         .onDisappear { removeMonitor() }
-        .accessibilityLabel("\(ShortcutsRack.label(action)) shortcut")
+        .accessibilityLabel("\(Self.label(action)) shortcut")
     }
 
     private func start() {
@@ -416,121 +594,94 @@ struct ShortcutRecorder: View {
     }
 }
 
-// MARK: - Rack parts
+// MARK: - Privacy
 
-/// Sidebar channel: `01  FOLLOWING`, selected = page-coloured row with the gold cue mark.
-private struct ChannelRow: View {
-    var index: Int
-    var label: String
-    var selected: Bool
-    var action: () -> Void
-    @State private var hover = false
+private struct PrivacyPane: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject private var hidden = InvisibilityResultStore.shared
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Text(String(format: "%02d", index)).font(HaloType.mono(11, .medium))
-                    .foregroundStyle(selected ? HaloColor.cueInk : HaloColor.inkTertiary)
-                Text(label).haloText(.slate).font(HaloType.mono(10.5, .medium))
-                    .foregroundStyle(selected ? HaloColor.ink : HaloColor.inkSecondary)
-                Spacer()
-            }
-            .padding(.horizontal, 10).frame(height: 30)
-            .background {
-                if selected {
-                    RoundedRectangle(cornerRadius: HaloRadius.row, style: .continuous).fill(HaloColor.page)
-                        .overlay(RoundedRectangle(cornerRadius: HaloRadius.row, style: .continuous).strokeBorder(HaloColor.hairline))
-                } else if hover {
-                    RoundedRectangle(cornerRadius: HaloRadius.row, style: .continuous).fill(HaloColor.ink.opacity(0.04))
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup(footer: "Apple doesn't promise every app respects this, so check before you present, and again after a macOS update.") {
+                SettingsToggle("Hide from screen share and recordings", isOn: $model.settings.hideFromScreenShare)
+                SettingsRow("Last check", detail: lastCheckDetail) {
+                    Button("Check now") { InvisibilityCheck.runAndPresent() }
+                        .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
                 }
             }
-            .overlay(alignment: .leading) { if selected { CueMark(size: 8).offset(x: -6) } }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hover = $0 }
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
 
-/// One rack unit: a single panel of rows separated by hairlines, with a caption underneath.
-struct RackUnit<Rows: View>: View {
-    var footer: String?
-    @ViewBuilder var rows: Rows
-    var body: some View {
-        VStack(alignment: .leading, spacing: HaloSpace.s) {
-            VStack(spacing: 0) { rows }
-                .haloSurface(.panel)
-            if let footer {
-                Text(footer).haloText(.caption).foregroundStyle(HaloColor.inkTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 2)
+            SettingsGroup("Permissions", footer: "Halo has no account and uploads nothing. Speech is recognised on this Mac.") {
+                permissionRow("Microphone", granted: micStatus, pane: "Privacy_Microphone")
+                permissionRow("Speech recognition", granted: speechStatus, pane: "Privacy_SpeechRecognition")
+                permissionRow("Screen recording", granted: InvisibilityCheck.hasPermission ? true : nil,
+                              pane: "Privacy_ScreenCapture", note: "Only for the check")
+            }
+        }
+    }
+
+    private var lastCheckDetail: String {
+        guard let r = hidden.last else { return "Not run yet" }
+        let when = r.date.formatted(.dateTime.weekday(.wide).hour().minute())
+        switch r.verdict {
+        case .hidden: return "Hidden from screen share, \(when)"
+        case .visible: return "Visible in screen share, \(when)"
+        case .permissionNeeded: return "Needs Screen Recording permission"
+        case .inconclusive, .failed: return "Didn't finish, \(when)"
+        }
+    }
+
+    /// true = allowed, false = denied, nil = not asked yet.
+    private var micStatus: Bool? {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: true
+        case .notDetermined: nil
+        default: false
+        }
+    }
+
+    private var speechStatus: Bool? {
+        switch SFSpeechRecognizer.authorizationStatus() {
+        case .authorized: true
+        case .notDetermined: nil
+        default: false
+        }
+    }
+
+    private func permissionRow(_ label: String, granted: Bool?, pane: String, note: String? = nil) -> some View {
+        SettingsRow(label, detail: note) {
+            HStack(spacing: 10) {
+                switch granted {
+                case true?:
+                    Label("Allowed", systemImage: "checkmark.circle.fill").labelStyle(PermissionLabelStyle(color: HaloColor.covered))
+                case false?:
+                    Label("Off", systemImage: "xmark.circle").labelStyle(PermissionLabelStyle(color: HaloColor.skipped))
+                case nil:
+                    Text("Not asked yet").font(HaloType.sf(12)).foregroundStyle(HaloColor.inkSecondary)
+                }
+                if granted != true {
+                    Button("Open System Settings") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
+                }
             }
         }
     }
 }
 
-struct RackRow<Control: View>: View {
-    var label: String
-    @ViewBuilder var control: Control
-    init(_ label: String, @ViewBuilder control: () -> Control) { self.label = label; self.control = control() }
-    var body: some View {
-        HStack(spacing: HaloSpace.m) {
-            Text(label).haloText(.body).foregroundStyle(HaloColor.ink)
-            Spacer(minLength: HaloSpace.s)
-            control
-        }
-        .rackPadding()
-    }
-}
-
-struct RackRule: View {
-    var body: some View { HaloRule().padding(.leading, HaloSpace.l) }
-}
-
-extension View {
-    func rackPadding() -> some View { padding(.horizontal, HaloSpace.l).frame(minHeight: 44) }
-}
-
-/// Halo slider (ink, never blue) with a mono readout.
-struct RackSlider<V: BinaryFloatingPoint>: View where V.Stride: BinaryFloatingPoint {
-    @Binding var value: V
-    var range: ClosedRange<V>
-    var step: V
-    var format: (V) -> String
-    var body: some View {
-        HStack(spacing: HaloSpace.m) {
-            HaloSlider(value: $value, range: range, step: step).frame(width: 170)
-            Text(format(value)).haloText(.numeric).foregroundStyle(HaloColor.inkSecondary)
-                .frame(width: 56, alignment: .trailing)
+private struct PermissionLabelStyle: LabelStyle {
+    var color: Color
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) {
+            configuration.icon.font(.system(size: 12, weight: .medium)).foregroundStyle(color)
+            configuration.title.font(HaloType.sf(12)).foregroundStyle(HaloColor.inkSecondary)
         }
     }
 }
 
-/// `[−] 3 [+]` with machined keys instead of the system stepper.
-struct RackStepper: View {
-    @Binding var value: Int
-    var range: ClosedRange<Int>
-    var body: some View {
-        HStack(spacing: 0) {
-            key("−", enabled: value > range.lowerBound) { value -= 1 }
-            Text("\(value)").haloText(.readout).foregroundStyle(HaloColor.ink).frame(width: 34)
-                .contentTransition(.numericText())
-            key("+", enabled: value < range.upperBound) { value += 1 }
-        }
-        .padding(2)
-        .background(RoundedRectangle(cornerRadius: HaloRadius.control, style: .continuous).fill(HaloColor.well)
-            .overlay(RoundedRectangle(cornerRadius: HaloRadius.control, style: .continuous).strokeBorder(HaloColor.hairline)))
-    }
-    private func key(_ t: String, enabled: Bool, _ f: @escaping () -> Void) -> some View {
-        Button { withAnimation(HaloMotion.respecting(HaloMotion.snap)) { f() } } label: {
-            Text(t).font(HaloType.mono(13, .medium)).frame(width: 24, height: 22)
-                .background(RoundedRectangle(cornerRadius: HaloRadius.control - 2, style: .continuous).fill(HaloColor.raised)
-                    .shadow(color: .black.opacity(0.1), radius: 0.5, y: 0.5))
-        }
-        .buttonStyle(.plain).foregroundStyle(HaloColor.ink).disabled(!enabled).opacity(enabled ? 1 : 0.4)
-    }
-}
+// MARK: - Options
 
 struct ScreenOption: Identifiable {
     let id: UInt32
@@ -543,7 +694,7 @@ struct ScreenOption: Identifiable {
             if sc.hasNotch { tags.append("notch") } else if sc.isBuiltIn { tags.append("built-in") }
             if sc == NSScreen.screens.first { tags.append("menu bar") }
             let size = "\(Int(sc.frame.width))×\(Int(sc.frame.height))"
-            return ScreenOption(id: id, label: "\(sc.localizedName) · \(size)" + (tags.isEmpty ? "" : " (\(tags.joined(separator: ", ")))"))
+            return ScreenOption(id: id, label: "\(sc.localizedName), \(size)" + (tags.isEmpty ? "" : " (\(tags.joined(separator: ", ")))"))
         }
     }
 }
@@ -555,4 +706,3 @@ struct LanguageOption: Identifiable {
         .map { LanguageOption(id: $0.identifier, name: Locale.current.localizedString(forIdentifier: $0.identifier) ?? $0.identifier) }
         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 }
-

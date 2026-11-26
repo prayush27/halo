@@ -24,14 +24,14 @@ struct RehearsalReport: Equatable {
     var pointsTotal: Int?
     /// Text of points that were skipped (points mode).
     var skippedPoints: [String] = []
-    /// Slate take number: how many reports this script has had, this one included.
+    /// How many reports this script has had, this one included ("3rd run").
     var take: Int = 1
     var date = Date()
     /// Run time the script was estimated at (140 wpm), for "+0:19 over estimate".
     var estimatedDuration: TimeInterval?
 }
 
-/// Counts takes per script title, the way a slate does. Only the counter is kept (UserDefaults); the stats aren't.
+/// Counts runs per script title. Only the counter is kept (UserDefaults); the stats aren't.
 enum TakeCounter {
     private static let key = "halo.rehearsal.takes"
     static func next(for title: String) -> Int {

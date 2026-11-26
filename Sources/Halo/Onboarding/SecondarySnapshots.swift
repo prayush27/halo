@@ -39,31 +39,41 @@ enum SecondarySnapshots {
 
     private static func jobs() -> [Job] {
         var j: [Job] = []
-        // Onboarding (dark only).
-        func scene(_ name: String, _ set: @escaping (ColdOpenModel) -> Void) {
-            j.append(Job(name: "onboarding-\(name)") {
-                let m = ColdOpenModel(live: false)
+        // Onboarding, light and dark.
+        func step(_ name: String, dark: Bool, _ set: @escaping (OnboardingModel) -> Void) {
+            j.append(Job(name: "onboarding-\(name)-\(dark ? "dark" : "light")") {
+                let m = OnboardingModel(live: false)
                 m.dropped = true
                 set(m)
-                return OnboardingWindow.makeWindow(rootView: ColdOpenView(model: m))
+                let w = OnboardingWindow.makeWindow(rootView: OnboardingView(model: m))
+                w.appearance = appearance(dark)
+                return w
             })
         }
-        scene("sc1-cold-open") { $0.position = 3 }
-        scene("sc2-sound-check-ask") { $0.scene = .soundCheck }
-        scene("sc2-sound-check-live") { $0.scene = .soundCheck; $0.ear = .metering; $0.level = 0.62 }
-        scene("sc2-level-ok") { $0.scene = .soundCheck; $0.ear = .metering; $0.level = 0.74; $0.levelOK = true }
-        scene("sc2-denied") { $0.scene = .soundCheck; $0.ear = .denied }
-        scene("sc3-rehearsal") { $0.scene = .rehearsal; $0.ear = .following; $0.level = 0.5; $0.position = 9 }
-        scene("sc3-steady") {
-            $0.scene = .rehearsal; $0.ear = .steady(reason: "No mic, so it scrolls at a steady pace. Space nudges it along."); $0.position = 3
+        for dark in [false, true] {
+            step("1-intro", dark: dark) { $0.position = 3 }
+            step("2-mic-ask", dark: dark) { $0.step = .microphone }
+            step("2-mic-live", dark: dark) { $0.step = .microphone; $0.ear = .metering; $0.level = 0.62 }
+            step("2-mic-ok", dark: dark) { $0.step = .microphone; $0.ear = .metering; $0.level = 0.74; $0.levelOK = true }
+            step("2-mic-denied", dark: dark) { $0.step = .microphone; $0.ear = .denied }
+            step("3-try", dark: dark) { $0.step = .tryIt; $0.ear = .following; $0.level = 0.5; $0.position = 9; $0.elapsed = 4 }
+            step("3-steady", dark: dark) {
+                $0.step = .tryIt; $0.position = 3; $0.elapsed = 2
+                $0.ear = .steady(reason: "Without the microphone, Halo scrolls at a steady pace. Press Space to move it along.")
+            }
+            step("3-done", dark: dark) { $0.step = .tryIt; $0.ear = .following; $0.position = $0.words.count; $0.elapsed = 9 }
+            step("4-ask", dark: dark) { $0.step = .hidden; $0.expanded = false; $0.position = $0.words.count }
+            step("4-hidden", dark: dark) {
+                $0.step = .hidden; $0.expanded = false; $0.position = $0.words.count; $0.check = .done(.hidden, hideOn: true)
+            }
+            step("4-visible", dark: dark) {
+                $0.step = .hidden; $0.expanded = false; $0.position = $0.words.count; $0.check = .done(.visible, hideOn: false)
+            }
         }
-        scene("sc3-done") { $0.scene = .rehearsal; $0.ear = .following; $0.position = $0.words.count }
-        scene("sc4-countdown") { $0.scene = .onAir; $0.expanded = false; $0.countdown = 2; $0.sweep = 0.38 }
-        scene("sc4-on-air") { $0.scene = .onAir; $0.expanded = false; $0.countdown = nil; $0.onAir = true }
 
         for dark in [false, true] {
             let tag = dark ? "dark" : "light"
-            for sec in SettingsSection.allCases where !dark || [.following, .text, .shortcuts, .privacy].contains(sec) {
+            for sec in SettingsSection.allCases {
                 j.append(Job(name: "settings-\(sec.rawValue)-\(tag)") {
                     // Same window AppDelegate builds; SettingsView reshapes it itself.
                     let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 560),
@@ -75,7 +85,7 @@ enum SecondarySnapshots {
                     return w
                 })
             }
-            for (name, r) in [("report-take", RehearsalReport.sample), ("report-clean", RehearsalReport.sampleClean)] {
+            for (name, r) in [("report-script", RehearsalReport.sample), ("report-points", RehearsalReport.sampleClean)] {
                 j.append(Job(name: "\(name)-\(tag)") {
                     let w = RehearsalReportWindow.makeWindow()
                     w.appearance = appearance(dark)
@@ -83,7 +93,7 @@ enum SecondarySnapshots {
                     return w
                 })
             }
-            j.append(Job(name: "report-no-tape-\(tag)") {
+            j.append(Job(name: "report-empty-\(tag)") {
                 let w = RehearsalReportWindow.makeWindow()
                 w.appearance = appearance(dark)
                 w.haloSetContent(NoTapeView {}, size: RehearsalReportWindow.size)
@@ -93,7 +103,7 @@ enum SecondarySnapshots {
                 ("hidden", .hidden, true, 0, 0.98), ("visible", .visible, false, 0.96, 0.97),
                 ("visible-on", .visible, true, 0.91, 0.97), ("permission", .permissionNeeded, true, 0, 0),
             ]
-            for (name, v, hideOn, test, control) in verdicts where !dark || name == "hidden" || name == "visible" {
+            for (name, v, hideOn, test, control) in verdicts {
                 j.append(Job(name: "invisibility-\(name)-\(tag)") {
                     let r = InvisibilityResult(verdict: v, testMatch: test, controlMatch: control, listedInWindowList: true,
                                                hideSettingOn: hideOn, macOS: "26.1.0", display: "Built-in Retina Display",

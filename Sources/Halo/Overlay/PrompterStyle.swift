@@ -1,15 +1,16 @@
 import AppKit
 import SwiftUI
 
-/// Halo's visual language. One warm accent (the "halo" glow), everything else is white on true black.
+/// The prompter's palette. The notch is black in both appearances, so these are fixed values: the halo gold
+/// (the word being read, the lit ring) and the v2 talking-point states (`HaloColor.covered` / `.skipped`, dark).
 enum HaloPalette {
     /// Warm halo gold, used for the current word, the live dot and the progress bar.
     static let accent = Color(red: 1.0, green: 0.80, blue: 0.42)
     static let accentNS = NSColor(srgbRed: 1.0, green: 0.80, blue: 0.42, alpha: 1)
-    /// Skipped talking points / pace warnings.
-    static let amber = Color(red: 1.0, green: 0.62, blue: 0.20)
-    /// Covered talking points.
-    static let mint = Color(red: 0.45, green: 0.88, blue: 0.62)
+    /// Skipped talking points / pace warnings (`HaloColor.skipped`, dark value).
+    static let amber = Color(nsColor: NSColor(hex: 0xFFA23A))
+    /// Covered talking points (`HaloColor.covered`, dark value).
+    static let mint = Color(nsColor: NSColor(hex: 0x5FD37E))
     static let ink = Color.white
     static let inkSecondary = Color.white.opacity(0.62)
     static let inkTertiary = Color.white.opacity(0.38)
@@ -24,8 +25,8 @@ extension PrompterFontStyle {
             let base = NSFont.systemFont(ofSize: size, weight: .semibold)
             return base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: size) } ?? base
         case .serif:
-            let base = NSFont.systemFont(ofSize: size, weight: .medium)
-            return base.fontDescriptor.withDesign(.serif).flatMap { NSFont(descriptor: $0, size: size) } ?? base
+            // New York, the face Halo sets your words in everywhere else.
+            return HaloType.nsManuscript(size, weight: 500)
         case .legible:
             return NSFont(name: "Verdana", size: size * 0.94) ?? NSFont.systemFont(ofSize: size, weight: .medium)
         }
@@ -51,7 +52,7 @@ extension PrompterFontStyle {
     func swiftUIFont(size: CGFloat, weight: Font.Weight = .semibold) -> Font {
         switch self {
         case .rounded: .system(size: size, weight: weight, design: .rounded)
-        case .serif: .system(size: size, weight: weight == .semibold ? .medium : weight, design: .serif)
+        case .serif: Font(HaloType.nsManuscript(size, weight: weight == .semibold ? 500 : 400))
         case .legible: .custom("Verdana", size: size * 0.94)
         }
     }
