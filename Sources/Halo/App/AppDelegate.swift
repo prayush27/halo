@@ -11,7 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         _ = OverlayController.shared
         setUpMenuBar()
         setUpMainMenu()
-        showEditor()
+        LaunchSequence.run { [weak self] in self?.showEditor() } // [Launch] opening animation, then the main window (Home)
         HaloIntegrations.register() // [Integrations] hotkeys, CLI flags (--self-test, --integration-checks, --import)
         Integrations.didLaunch()
         HaloLaunch.didFinishLaunching()
