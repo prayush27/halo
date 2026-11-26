@@ -1,22 +1,24 @@
 import AppKit
 import SwiftUI
 
-/// "Am I hidden?" on the desk: runs `InvisibilityCheck` and keeps the last verdict, so the rundown footer
-/// can show it and the result opens as a popover from whichever button asked, instead of an alert.
+/// "Is Halo hidden from screen share?" in the editor: runs `InvisibilityCheck`, keeps the last verdict for the
+/// sidebar footer, and shows the result as a popover from the footer (DESIGN-v2 §7.8).
 @MainActor
 final class HiddenCheck: ObservableObject {
     static let shared = HiddenCheck()
 
+    /// Where the result popover hangs from. Everything now opens from the sidebar footer; `.header` is kept
+    /// for older call sites and behaves the same.
     enum Anchor { case header, footer }
 
     @Published private(set) var running = false
     @Published private(set) var last: InvisibilityResult?
     @Published var presented: Anchor?
 
-    func run(from anchor: Anchor) {
-        guard !running else { presented = anchor; return }
+    func run(from anchor: Anchor = .footer) {
+        presented = .footer
+        guard !running else { return }
         running = true
-        presented = anchor
         Task { @MainActor in
             let r = await InvisibilityCheck.run()
             last = r
@@ -24,133 +26,166 @@ final class HiddenCheck: ObservableObject {
         }
     }
 
-    /// Sidebar footer line.
-    var footerText: String {
-        if running { return "Checking the share path…" }
+    /// Shows the last result (or runs the check if there isn't one).
+    func show() {
+        if last == nil && !running { run() } else { presented = .footer }
+    }
+
+    enum State { case checking, hidden, visible, unknown }
+
+    var state: State {
+        if running { return .checking }
         let hideOn = AppModel.shared.settings.hideFromScreenShare
-        guard let last else { return hideOn ? "Hidden from screen share" : "Visible to screen share" }
+        guard let last else { return hideOn ? .hidden : .visible }
         switch last.verdict {
-        case .hidden: return "Hidden · checked \(last.date.formatted(date: .omitted, time: .shortened))"
-        case .visible: return "Visible to screen share"
-        case .inconclusive: return "Couldn't tell. Check again"
-        case .permissionNeeded: return "Needs screen recording access"
-        case .failed: return "Check didn't run"
+        case .hidden: return .hidden
+        case .visible: return .visible
+        default: return hideOn ? .unknown : .visible
         }
     }
+
+    /// The sidebar footer line.
+    var footerText: String {
+        switch state {
+        case .checking: "Checking…"
+        case .hidden: "Hidden from screen share"
+        case .visible: "Visible in screen share"
+        case .unknown: "Hidden from screen share?"
+        }
+    }
+
+    var footerSymbol: String { state == .visible ? "eye" : "eye.slash" }
 
     var footerColor: Color {
-        guard let last, !running else { return AppModel.shared.settings.hideFromScreenShare ? HaloColor.inkTertiary : HaloColor.skipped }
-        switch last.verdict {
-        case .hidden: return HaloColor.covered
-        case .visible: return HaloColor.skipped
-        default: return HaloColor.inkTertiary
+        switch state {
+        case .hidden: HaloColor.covered
+        case .visible: HaloColor.skipped
+        case .checking, .unknown: HaloColor.inkSecondary
         }
     }
 }
 
-/// Small status LED for the footer: hollow until a check has proved something, then a colour that means it.
-struct ShareStatusDot: View {
+/// The sidebar footer: SF Symbol + one plain sentence. Click to check (the result opens as a popover).
+struct HiddenStatusButton: View {
     @ObservedObject var check = HiddenCheck.shared
     @EnvironmentObject var model: AppModel
+    @State private var hover = false
 
     var body: some View {
-        let verdict = check.last?.verdict
-        ZStack {
-            Circle().fill(HaloColor.well).frame(width: 9, height: 9)
-                .overlay(Circle().strokeBorder(HaloColor.hairlineStrong))
-            if check.running {
-                Circle().fill(HaloColor.cue).frame(width: 5, height: 5).opacity(0.85)
-            } else if verdict == .hidden {
-                Circle().fill(HaloColor.covered).frame(width: 5, height: 5)
-            } else if verdict == .visible || !model.settings.hideFromScreenShare {
-                Circle().fill(HaloColor.skipped).frame(width: 5, height: 5)
+        Button { check.run() } label: {
+            HStack(spacing: 7) {
+                Image(systemName: check.footerSymbol)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(check.footerColor)
+                    .frame(width: 18)
+                Text(check.footerText)
+                    .font(HaloType.sf(12.5))
+                    .foregroundStyle(check.state == .visible ? HaloColor.skipped : HaloColor.inkSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if hover && !check.running {
+                    Text("Check").font(HaloType.sf(12, .medium)).foregroundStyle(HaloColor.inkSecondary)
+                }
             }
+            .padding(.horizontal, 8).frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: HaloRadius.control, style: .continuous)
+                .fill(HaloColor.ink.opacity(hover ? 0.05 : 0)))
+            .contentShape(Rectangle())
         }
-        .accessibilityHidden(true)
+        .buttonStyle(.plain)
+        .onHover { h in withAnimation(HaloMotion.respecting(HaloMotion.hover)) { hover = h } }
+        .help("Check that people on a call can't see the prompter")
+        .popover(isPresented: Binding(get: { check.presented != nil }, set: { if !$0 { check.presented = nil } }),
+                 arrowEdge: .trailing) { HiddenCheckResultView() }
+        .accessibilityLabel(check.footerText)
+        .accessibilityHint("Checks again")
     }
 }
 
-/// The verdict, written like a stage manager would say it.
+/// The verdict: one line in `.title` with an SF Symbol, one sentence under it, at most two buttons.
 struct HiddenCheckResultView: View {
     @ObservedObject var check = HiddenCheck.shared
+    @EnvironmentObject var model: AppModel
     @State private var copied = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: HaloSpace.m) {
+        VStack(alignment: .leading, spacing: HaloSpace.s + 2) {
             if check.running || check.last == nil {
-                SlateLabel("Checking")
-                Text("Taking a test capture…").font(HaloType.display(24)).foregroundStyle(HaloColor.ink)
-                Text("Halo flashes a pattern where the prompter sits and looks for it the way Zoom and Meet do. Nothing is saved.")
-                    .haloText(.caption).foregroundStyle(HaloColor.inkSecondary)
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Checking…").haloText(.title).foregroundStyle(HaloColor.ink)
+                }
+                Text("Halo flashes a pattern where the prompter sits and takes a screenshot the way Zoom does. Nothing is saved.")
+                    .haloText(.body).foregroundStyle(HaloColor.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else if let r = check.last {
-                HStack(spacing: 6) {
-                    Circle().fill(color(r)).frame(width: 6, height: 6)
-                    SlateLabel(slate(r), color: color(r))
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: symbol(r)).font(.system(size: 17, weight: .semibold)).foregroundStyle(color(r))
+                    Text(line(r)).haloText(.title).foregroundStyle(HaloColor.ink)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(line(r)).font(HaloType.display(24)).tracking(-0.2).foregroundStyle(HaloColor.ink)
+                Text(note(r)).haloText(.body).foregroundStyle(HaloColor.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(note(r)).haloText(.caption).foregroundStyle(HaloColor.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if r.verdict != .permissionNeeded {
-                    Text("test \(Int(r.testMatch * 100))% · control \(Int(r.controlMatch * 100))% · macOS \(r.macOS)")
-                        .font(HaloType.mono(10)).foregroundStyle(HaloColor.inkTertiary)
-                }
                 HStack(spacing: HaloSpace.s) {
-                    if r.verdict == .permissionNeeded {
-                        Button("Open Privacy settings") {
+                    switch r.verdict {
+                    case .permissionNeeded:
+                        Button("Open System Settings") {
                             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
                                 NSWorkspace.shared.open(url)
                             }
                         }
-                        .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
-                    } else {
-                        Button("Check again") { check.run(from: check.presented ?? .header) }
-                            .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
+                        .buttonStyle(.haloPrimary)
+                    case .visible where !r.hideSettingOn:
+                        Button("Fix it") {
+                            model.settings.hideFromScreenShare = true
+                            check.run()
+                        }
+                        .buttonStyle(.haloPrimary)
+                    default:
+                        Button("Check again") { check.run() }.buttonStyle(.haloSecondary)
                     }
-                    Button(copied ? "Copied" : "Copy report") {
+                    Spacer(minLength: 0)
+                    Button(copied ? "Copied" : "Copy details") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(r.report + "\n\n" + r.matrixRow, forType: .string)
                         copied = true
                     }
-                    .buttonStyle(HaloButtonStyle(kind: .quiet, compact: true))
+                    .buttonStyle(.haloQuiet)
                 }
-                .padding(.top, 2)
+                .padding(.top, 6)
             }
         }
-        .padding(HaloSpace.l + 2)
-        .frame(width: 320, alignment: .leading)
-        .background(HaloColor.raised)
+        .padding(20)
+        .frame(width: 360, alignment: .leading)
     }
 
-    private func slate(_ r: InvisibilityResult) -> String {
+    private func symbol(_ r: InvisibilityResult) -> String {
         switch r.verdict {
-        case .hidden: "Hidden"
-        case .visible: "Visible"
-        case .inconclusive: "Inconclusive"
-        case .permissionNeeded: "Needs permission"
-        case .failed: "No result"
+        case .hidden: "eye.slash"
+        case .visible: "eye"
+        case .permissionNeeded: "lock"
+        case .inconclusive, .failed: "questionmark.circle"
         }
     }
 
     private func line(_ r: InvisibilityResult) -> String {
         switch r.verdict {
-        case .hidden: "Hidden. Zoom, Meet and QuickTime can't see it."
-        case .visible: r.hideSettingOn ? "They can see it on this Mac." : "They can see it. Hiding is off."
-        case .inconclusive: "The capture came back blank."
-        case .permissionNeeded: "Halo needs to look at the screen once."
+        case .hidden: "Hidden from screen share."
+        case .visible: "Visible in screen share."
+        case .inconclusive: "Halo couldn't tell."
+        case .permissionNeeded: "Halo needs Screen Recording permission to check."
         case .failed: "The check didn't run."
         }
     }
 
     private func note(_ r: InvisibilityResult) -> String {
         switch r.verdict {
-        case .hidden: "Safest still: share one window, not the whole screen."
+        case .hidden: "We took a screenshot the way Zoom does, and Halo wasn't in it."
         case .visible: r.hideSettingOn
-            ? "Share a single window instead of the whole screen with this macOS version."
-            : "Turn on “Hide from screen share” in Settings, then check again."
-        case .inconclusive: "Wake the prompter's display, make sure it isn't mirrored, and try again."
-        case .permissionNeeded: "Turn on Halo under Screen & System Audio Recording, then reopen Halo. One test capture, nothing saved."
+            ? "This version of macOS lets screen share see it. Share a single window instead of the whole screen."
+            : "Hiding is turned off in Settings."
+        case .inconclusive: "The screenshot came back blank. Wake the display, make sure it isn't mirrored, and try again."
+        case .permissionNeeded: "Turn on Halo in Screen & System Audio Recording, then open Halo again. Nothing is saved."
         case .failed: r.message
         }
     }
@@ -159,7 +194,7 @@ struct HiddenCheckResultView: View {
         switch r.verdict {
         case .hidden: HaloColor.covered
         case .visible: HaloColor.skipped
-        default: HaloColor.inkTertiary
+        default: HaloColor.inkSecondary
         }
     }
 }

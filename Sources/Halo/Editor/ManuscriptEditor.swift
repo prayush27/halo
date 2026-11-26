@@ -2,49 +2,60 @@ import AppKit
 import SwiftUI
 import HaloCore
 
-// The manuscript page: an NSTextView (TextKit 1) so we can draw the running-time gutter, restyle
-// [stage directions] live, colour the caret and selection, and get find, spelling and undo for free.
+// The script page: an NSTextView (TextKit 1) so we can restyle [stage directions] live, colour the caret
+// and selection, draw the gold "you're here" bar in the margin, and get find, spelling and undo for free.
+// Typeset per DESIGN-v2 §5: New York 19 at ≈1.5 line height, a column of at most 640 pt centred on the page.
 
 // MARK: - Styling
 
 @MainActor
 enum ManuscriptStyle {
-    static let size: CGFloat = 17
-    static let lineSpacing: CGFloat = 8.5           // ≈ 1.5 line height
-    static let gutter: CGFloat = 88                 // time column + cue mark, left of the text column
-    static let rightPad: CGFloat = 48
-    static let headerTop: CGFloat = 34
-    static let headerHeight: CGFloat = 96
+    static let size: CGFloat = 19
+    /// New York 19 is ≈23.5 pt tall; +9.5 gives the 33 pt line pitch of the v2 render (≈1.5 × the x-height
+    /// rhythm people read as "book" leading).
+    static let lineSpacing: CGFloat = 9.5
+    /// Extra room a blank line adds between paragraphs (the render's 18 pt paragraph gap).
+    static let blankLine: CGFloat = 8.5
+    /// Space after each talking point.
+    static let pointSpacing: CGFloat = 14
+    /// Room left of the column for the margin bar / point bullets.
+    static let margin: CGFloat = 56
+    /// Top of the header (title + note) inside the scroll view.
+    static let headerTop: CGFloat = 40
+    static let headerHeight: CGFloat = 66
+    /// Gap from the header to the first line of text.
+    static let headerGap: CGFloat = 24
+    /// Scroll room under the last line, so it can clear the footer caption.
+    static let bottomRoom: CGFloat = 140
 
-    static let ink = HaloColor.dynamicNS(light: 0x1A1814, dark: 0xEFEBE3)
-    static let ink2 = HaloColor.dynamicNS(light: 0x5E5950, dark: 0xA29C91)
-    static let ink3 = HaloColor.dynamicNS(light: 0x8E887D, dark: 0x6D685F)
-    static let cue = HaloColor.dynamicNS(light: 0xF5B83D, dark: 0xFFCC6B)
-    static let cueInk = HaloColor.dynamicNS(light: 0x8F5C00, dark: 0xFFCC6B)
-    static let selection = HaloColor.dynamicNS(light: 0xF5B83D, lightAlpha: 0.30, dark: 0xFFCC6B, darkAlpha: 0.22)
-    static let covered = HaloColor.dynamicNS(light: 0x1E8650, dark: 0x73E09E)
-    static let skipped = HaloColor.dynamicNS(light: 0xB0630A, dark: 0xFF9E33)
-    static let hairline = HaloColor.dynamicNS(light: 0x1A1814, lightAlpha: 0.22, dark: 0xFFFFFF, darkAlpha: 0.22)
+    static var textTop: CGFloat { headerTop + headerHeight + headerGap }
+
+    // v2 tokens as NSColors (HaloColor's are SwiftUI colours).
+    static let ink = HaloColor.dynamicNS(light: 0x1D1D1F, dark: 0xF5F5F7)
+    static let ink2 = HaloColor.dynamicNS(light: 0x6E6E73, dark: 0xA1A1A8)
+    static let ink3 = HaloColor.dynamicNS(light: 0xA1A1A6, dark: 0x6C6C72)
+    static let halo = HaloColor.dynamicNS(light: 0xFFB929, dark: 0xFFC94D)
+    static let selection = HaloColor.dynamicNS(light: 0xFFB929, lightAlpha: 0.24, dark: 0xFFC94D, darkAlpha: 0.22)
+    static let covered = HaloColor.dynamicNS(light: 0x23883F, dark: 0x5FD37E)
+    static let skipped = HaloColor.dynamicNS(light: 0xB86A00, dark: 0xFFA23A)
+    static let bullet = HaloColor.dynamicNS(light: 0x000000, lightAlpha: 0.28, dark: 0xFFFFFF, darkAlpha: 0.30)
 
     static var bodyFont: NSFont { HaloType.nsManuscript(size) }
     static var directionFont: NSFont { HaloType.nsManuscript(size, italic: true) }
-    static var gutterFont: NSFont { HaloType.nsMono(10.5) }
-    static var gutterFontStrong: NSFont { HaloType.nsMono(10.5, .medium) }
 
-    static func paragraph(spacingAfter: CGFloat = 0, blank: Bool = false) -> NSParagraphStyle {
+    static func paragraph(_ mode: PromptMode, blank: Bool = false) -> NSParagraphStyle {
         let p = NSMutableParagraphStyle()
-        if blank {
-            p.minimumLineHeight = 12; p.maximumLineHeight = 12
+        if blank && mode == .script {
+            p.minimumLineHeight = blankLine; p.maximumLineHeight = blankLine
         } else {
             p.lineSpacing = lineSpacing
-            p.paragraphSpacing = spacingAfter
+            p.paragraphSpacing = mode == .points ? pointSpacing : 0
         }
         return p
     }
 
     static func bodyAttributes(_ mode: PromptMode) -> [NSAttributedString.Key: Any] {
-        [.font: bodyFont, .foregroundColor: ink,
-         .paragraphStyle: paragraph(spacingAfter: mode == .points ? 12 : 0)]
+        [.font: bodyFont, .foregroundColor: ink, .paragraphStyle: paragraph(mode)]
     }
 
     static func isDirection(_ trimmed: String) -> Bool { trimmed.hasPrefix("[") && trimmed.hasSuffix("]") }
@@ -54,23 +65,32 @@ enum ManuscriptStyle {
     static func apply(to storage: NSTextStorage, mode: PromptMode) {
         let ns = storage.string as NSString
         var loc = 0
-        let blankAttrs: [NSAttributedString.Key: Any] = [.font: HaloType.nsManuscript(9), .foregroundColor: ink,
-                                                         .paragraphStyle: paragraph(blank: true)]
+        let blank: [NSAttributedString.Key: Any] = [.font: HaloType.nsManuscript(6), .foregroundColor: ink,
+                                                    .paragraphStyle: paragraph(mode, blank: true)]
         let body = bodyAttributes(mode)
         let direction: [NSAttributedString.Key: Any] = [.font: directionFont, .foregroundColor: ink3,
-                                                        .paragraphStyle: paragraph(spacingAfter: mode == .points ? 12 : 0)]
+                                                        .paragraphStyle: paragraph(mode)]
+        // In talking-points mode the typed "- " marker is replaced by a bullet drawn in the margin, so the
+        // marker itself is set tiny and clear (it stays in the text, so the file round-trips unchanged).
         while loc < ns.length {
             let r = ns.paragraphRange(for: NSRange(location: loc, length: 0))
             let line = ns.substring(with: r).trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty {
-                storage.setAttributes(mode == .script ? blankAttrs : body, range: r)
+                storage.setAttributes(mode == .script ? blank : body, range: r)
             } else if isDirection(line) {
                 storage.setAttributes(direction, range: r)
             } else {
                 storage.setAttributes(body, range: r)
                 if mode == .points, let m = markerRange(in: ns.substring(with: r)) {
-                    storage.addAttribute(.foregroundColor, value: ink3,
-                                         range: NSRange(location: r.location + m.location, length: m.length))
+                    // Clear ink, and a negative kern equal to each character's advance, so the text starts
+                    // exactly at the column edge.
+                    let mr = NSRange(location: r.location + m.location, length: m.length)
+                    storage.addAttribute(.foregroundColor, value: NSColor.clear, range: mr)
+                    for k in 0..<mr.length {
+                        let c = NSRange(location: mr.location + k, length: 1)
+                        let w = NSAttributedString(string: ns.substring(with: c), attributes: [.font: bodyFont]).size().width
+                        storage.addAttribute(.kern, value: -w, range: c)
+                    }
                 }
             }
             loc = NSMaxRange(r)
@@ -78,7 +98,7 @@ enum ManuscriptStyle {
     }
 
     /// A leading "- ", "• " or "3. " on a talking point, which the points parser strips.
-    static func markerRange(in line: String) -> NSRange? {
+    nonisolated static func markerRange(in line: String) -> NSRange? {
         let ns = line as NSString
         var i = 0
         while i < ns.length, ns.character(at: i) == 0x20 || ns.character(at: i) == 0x09 { i += 1 }
@@ -86,7 +106,9 @@ enum ManuscriptStyle {
         for m in ["- ", "* ", "• ", "– "] where rest.hasPrefix(m) { return NSRange(location: i, length: (m as NSString).length) }
         var j = i
         while j < ns.length, let s = UnicodeScalar(ns.character(at: j)), CharacterSet.decimalDigits.contains(s) { j += 1 }
-        if j > i, j < ns.length, ns.character(at: j) == 0x2E { return NSRange(location: i, length: j - i + 1) }
+        if j > i, j + 1 < ns.length, ns.character(at: j) == 0x2E, ns.character(at: j + 1) == 0x20 {
+            return NSRange(location: i, length: j - i + 2)
+        }
         return nil
     }
 }
@@ -95,27 +117,34 @@ enum ManuscriptStyle {
 
 final class ManuscriptTextView: NSTextView {
     var mode: PromptMode = .script
-    var wpm: Double = 140 { didSet { if wpm != oldValue { needsDisplay = true } } }
-    /// Paragraph index (tracker numbering) the prompter is on, while live on this script.
-    var liveParagraph: Int? { didSet { if liveParagraph != oldValue { needsDisplay = true } } }
+    /// Paragraph (tracker numbering) the prompter is on, while live on this script.
+    var liveParagraph: Int? {
+        didSet {
+            guard liveParagraph != oldValue else { return }
+            needsDisplay = true
+            if let p = liveParagraph { reveal(paragraph: p) }
+        }
+    }
+    /// Where you stopped last time (tracker numbering). Shown when not live.
+    var leftOffParagraph: Int? { didSet { if leftOffParagraph != oldValue { needsDisplay = true } } }
     /// Per-point state while live in talking-points mode.
-    var pointStatuses: [PointStatus]? { didSet { if pointStatuses != oldValue { needsDisplay = true } } }
+    var pointStatuses: [PointStatus]? {
+        didSet { if pointStatuses != oldValue { applyPointTint(); needsDisplay = true } }
+    }
     var headerView: NSView?
-    private lazy var gutterView: GutterView = {
-        let g = GutterView(); g.owner = self; addSubview(g); return g
+    private lazy var marginView: MarginView = {
+        let g = MarginView(); g.owner = self; addSubview(g); return g
     }()
 
     override var needsDisplay: Bool {
-        didSet { if needsDisplay { gutterView.needsDisplay = true } }
+        didSet { if needsDisplay { marginView.needsDisplay = true } }
     }
 
-    private var columnLeft: CGFloat = ManuscriptStyle.gutter
-    private var cachedTimes: [(location: Int, seconds: TimeInterval, paragraph: Int)] = []
-    private var cacheKey = ""
+    private var columnLeft: CGFloat = ManuscriptStyle.margin
+    private var paragraphStarts: [Int: Int] = [:]   // tracker paragraph → character location
+    private var cacheKey = 0
 
-    override var textContainerOrigin: NSPoint {
-        NSPoint(x: columnLeft, y: ManuscriptStyle.headerTop + ManuscriptStyle.headerHeight)
-    }
+    override var textContainerOrigin: NSPoint { NSPoint(x: columnLeft, y: ManuscriptStyle.textTop) }
 
     /// File drops belong to the window (they import a new script), not to the text.
     override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
@@ -129,25 +158,37 @@ final class ManuscriptTextView: NSTextView {
 
     func layoutColumn() {
         let w = bounds.width
-        let column = min(HaloSpace.measure, max(240, w - ManuscriptStyle.gutter - ManuscriptStyle.rightPad))
-        let left = max(ManuscriptStyle.gutter, floor((w - column) / 2 + 20))
+        let column = min(HaloSpace.measure, max(260, w - ManuscriptStyle.margin * 2))
+        let left = max(ManuscriptStyle.margin, floor((w - column) / 2))
         if let tc = textContainer, tc.size.width != column {
             tc.size = NSSize(width: column, height: .greatestFiniteMagnitude)
         }
         if left != columnLeft { columnLeft = left; needsDisplay = true }
         headerView?.frame = NSRect(x: left, y: ManuscriptStyle.headerTop, width: column, height: ManuscriptStyle.headerHeight)
-        gutterView.frame = NSRect(x: 0, y: 0, width: left, height: bounds.height)
-        gutterView.needsDisplay = true
+        marginView.frame = NSRect(x: 0, y: 0, width: left, height: bounds.height)
+        marginView.needsDisplay = true
     }
 
     override func didChangeText() {
         super.didChangeText()
-        gutterView.needsDisplay = true
+        marginView.needsDisplay = true
     }
 
-    /// Draws the gutter (running times / point rings). Called by the gutter subview.
-    fileprivate func drawGutter() {
-        if mode == .script { drawTimes() } else { drawPoints() }
+    // MARK: Caret
+
+    /// A gold caret, 2 pt wide, never shorter than a line of body text (blank lines are short on purpose).
+    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
+        var r = rect
+        r.size.width = 2
+        let minH = ManuscriptStyle.bodyFont.ascender - ManuscriptStyle.bodyFont.descender
+        if r.height < minH { r.origin.y -= (minH - r.height) / 2; r.size.height = minH }
+        super.drawInsertionPoint(in: r, color: ManuscriptStyle.halo, turnedOn: flag)
+    }
+
+    override func setNeedsDisplay(_ invalidRect: NSRect, avoidAdditionalLayout flag: Bool) {
+        var r = invalidRect
+        r.size.width += 2
+        super.setNeedsDisplay(r, avoidAdditionalLayout: flag)
     }
 
     // MARK: Drawing
@@ -162,107 +203,159 @@ final class ManuscriptTextView: NSTextView {
         let width = textContainer?.size.width ?? 500
         let p = NSMutableParagraphStyle(); p.lineSpacing = ManuscriptStyle.lineSpacing
         let line = mode == .script
-            ? "Write what you'll say. Lines in [brackets] are notes to yourself. Halo won't wait for them."
-            : "One idea per line. Say them however you like."
-        let s = NSAttributedString(string: line, attributes: [.font: ManuscriptStyle.directionFont,
+            ? "Start typing, or paste a script. Lines in [brackets] are notes to yourself. Halo won't wait for them."
+            : "One idea per line. Halo checks each one off as you cover it, in your own words."
+        let s = NSAttributedString(string: line, attributes: [.font: ManuscriptStyle.bodyFont,
                                                               .foregroundColor: ManuscriptStyle.ink3, .paragraphStyle: p])
         let r = s.boundingRect(with: NSSize(width: width, height: 400), options: [.usesLineFragmentOrigin])
-        s.draw(with: NSRect(x: o.x + (textContainer?.lineFragmentPadding ?? 5), y: o.y, width: width, height: r.height + 4),
-               options: [.usesLineFragmentOrigin])
-        if mode == .points {
-            let note = NSAttributedString(string: "Halo ticks each one off as you cover it, in whatever words you use.",
-                                          attributes: [.font: HaloType.nsUI(12.5), .foregroundColor: ManuscriptStyle.ink3])
-            note.draw(at: NSPoint(x: o.x + 5, y: o.y + r.height + 10))
-        }
+        s.draw(with: NSRect(x: o.x, y: o.y, width: width, height: r.height + 4), options: [.usesLineFragmentOrigin])
     }
 
     /// First-line baseline (view coordinates) of the character at `location`.
     private func baseline(at location: Int) -> CGFloat? {
-        guard let lm = layoutManager, let tc = textContainer, location < (string as NSString).length else { return nil }
+        guard let lm = layoutManager, location < (string as NSString).length else { return nil }
         let g = lm.glyphIndexForCharacter(at: location)
         guard g < lm.numberOfGlyphs else { return nil }
-        _ = tc
         let line = lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
         return textContainerOrigin.y + line.minY + lm.location(forGlyphAt: g).y
     }
 
-    private func refreshTimes() {
-        let key = "\(string.hashValue)-\(wpm)"
+    private func refreshParagraphs() {
+        let key = string.hashValue
         guard key != cacheKey else { return }
         cacheKey = key
-        cachedTimes = []
-        let words = TextNormalizer.tokenize(string)
-        var lastPara = -1
-        for (i, w) in words.enumerated() where w.paragraph != lastPara {
-            lastPara = w.paragraph
-            cachedTimes.append((w.range.location, Double(i) / wpm * 60, w.paragraph))
+        paragraphStarts = [:]
+        for w in TextNormalizer.tokenize(string) where paragraphStarts[w.paragraph] == nil {
+            paragraphStarts[w.paragraph] = w.range.location
         }
     }
 
-    private func drawTimes() {
-        refreshTimes()
-        let right = columnLeft - 24
-        for t in cachedTimes {
-            guard let base = baseline(at: t.location) else { continue }
-            let live = liveParagraph == t.paragraph
-            let font = live ? ManuscriptStyle.gutterFontStrong : ManuscriptStyle.gutterFont
-            let s = NSAttributedString(string: HaloFormat.runTime(t.seconds),
-                                       attributes: [.font: font, .foregroundColor: live ? ManuscriptStyle.cueInk : ManuscriptStyle.ink3])
-            let size = s.size()
-            s.draw(at: NSPoint(x: right - size.width, y: base - font.ascender))
-            if live { drawCue(x: columnLeft - 15, midY: base - ManuscriptStyle.bodyFont.xHeight / 2 - 0.5) }
+    /// Scrolls the live paragraph into view (keeps a third of the page above it), unless you're typing.
+    private func reveal(paragraph p: Int) {
+        refreshParagraphs()
+        guard window?.firstResponder !== self || !isEditable,
+              let loc = paragraphStarts[p], let base = baseline(at: loc),
+              let clip = enclosingScrollView?.contentView else { return }
+        let visible = clip.documentVisibleRect
+        guard base < visible.minY + 60 || base > visible.maxY - 140 else { return }
+        let target = NSPoint(x: 0, y: max(0, base - visible.height / 3))
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            clip.scroll(to: target)
+        } else {
+            NSAnimationContext.runAnimationGroup { c in
+                c.duration = 0.35
+                clip.animator().setBoundsOrigin(target)
+            }
         }
+        enclosingScrollView?.reflectScrolledClipView(clip)
     }
 
-    private func drawCue(x: CGFloat, midY: CGFloat) {
-        let h: CGFloat = 8, w: CGFloat = 6.4
-        let p = NSBezierPath()
-        p.move(to: NSPoint(x: x, y: midY - h / 2))
-        p.line(to: NSPoint(x: x + w, y: midY))
-        p.line(to: NSPoint(x: x, y: midY + h / 2))
-        p.close()
-        p.lineJoinStyle = .round
-        ManuscriptStyle.cue.setFill(); p.fill()
+    /// The first visible line of a paragraph (falls back to the first paragraph) and its rect in view
+    /// coordinates. Used by the Go live lift.
+    func liftLine(paragraph p: Int) -> (text: String, rect: NSRect)? {
+        refreshParagraphs()
+        guard let lm = layoutManager, let tc = textContainer,
+              let loc = paragraphStarts[p] ?? paragraphStarts[0] else { return nil }
+        let g = lm.glyphIndexForCharacter(at: loc)
+        guard g < lm.numberOfGlyphs else { return nil }
+        var glyphs = NSRange()
+        var r = lm.lineFragmentUsedRect(forGlyphAt: g, effectiveRange: &glyphs)
+        _ = tc
+        r.origin.x += textContainerOrigin.x
+        r.origin.y += textContainerOrigin.y
+        guard visibleRect.intersects(r) else { return nil }
+        let chars = lm.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        let text = (string as NSString).substring(with: chars).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : (text, r)
+    }
+
+    /// Margin drawing (the place bar, point bullets). Called by the margin subview, because NSTextView clips
+    /// its own drawing to the text area.
+    fileprivate func drawMargin() {
+        if mode == .script { drawPlace() } else { drawPoints() }
+    }
+
+    private func drawPlace() {
+        guard let p = liveParagraph ?? leftOffParagraph else { return }
+        refreshParagraphs()
+        guard let loc = paragraphStarts[p], let base = baseline(at: loc) else { return }
+        drawBar(midY: base - ManuscriptStyle.bodyFont.xHeight / 2 - 1)
+    }
+
+    /// The gold place bar: a short vertical caret in the margin (CueMark in Components).
+    private func drawBar(midY: CGFloat) {
+        let r = NSRect(x: columnLeft - 22, y: midY - 8.5, width: 3, height: 17)
+        ManuscriptStyle.halo.setFill()
+        NSBezierPath(roundedRect: r, xRadius: 1.5, yRadius: 1.5).fill()
     }
 
     private func drawPoints() {
         let ns = string as NSString
         var loc = 0, index = 0
-        let right = columnLeft - 30
+        let cx = columnLeft - 16
         while loc < ns.length {
             let r = ns.paragraphRange(for: NSRange(location: loc, length: 0))
             defer { loc = NSMaxRange(r) }
             let trimmed = ns.substring(with: r).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, let base = baseline(at: r.location) else { continue }
+            guard !trimmed.isEmpty, !ManuscriptStyle.isDirection(trimmed), let base = baseline(at: r.location) else { continue }
             let status = pointStatuses.flatMap { index < $0.count ? $0[index] : nil }
             index += 1
-            let current = status == .current
-            let font = current ? ManuscriptStyle.gutterFontStrong : ManuscriptStyle.gutterFont
-            let label = NSAttributedString(string: "P\(index)", attributes: [
-                .font: font, .foregroundColor: current ? ManuscriptStyle.cueInk : ManuscriptStyle.ink3])
-            label.draw(at: NSPoint(x: right - label.size().width, y: base - font.ascender))
-            // Ring.
-            let midY = base - ManuscriptStyle.bodyFont.xHeight / 2 - 0.5
-            let ring = NSRect(x: columnLeft - 19, y: midY - 3.5, width: 7, height: 7)
-            let path = NSBezierPath(ovalIn: ring.insetBy(dx: 0.6, dy: 0.6))
-            path.lineWidth = 1.2
+            let midY = base - ManuscriptStyle.bodyFont.xHeight / 2
             switch status {
-            case .covered?: ManuscriptStyle.covered.setFill(); NSBezierPath(ovalIn: ring).fill()
-            case .skipped?: ManuscriptStyle.skipped.setStroke(); path.lineWidth = 1.5; path.stroke()
-            case .current?: drawCue(x: columnLeft - 18, midY: midY)
-            default: ManuscriptStyle.hairline.setStroke(); path.stroke()
+            case .covered?:
+                drawSymbol("checkmark", color: ManuscriptStyle.covered, center: NSPoint(x: cx, y: midY))
+            case .skipped?:
+                ManuscriptStyle.skipped.setFill()
+                NSBezierPath(roundedRect: NSRect(x: cx - 4.5, y: midY - 1, width: 9, height: 2), xRadius: 1, yRadius: 1).fill()
+            case .current?:
+                ManuscriptStyle.halo.setFill()
+                NSBezierPath(ovalIn: NSRect(x: cx - 4, y: midY - 4, width: 8, height: 8)).fill()
+            default:
+                ManuscriptStyle.bullet.setFill()
+                NSBezierPath(ovalIn: NSRect(x: cx - 2.75, y: midY - 2.75, width: 5.5, height: 5.5)).fill()
             }
+        }
+    }
+
+    private func drawSymbol(_ name: String, color: NSColor, center: NSPoint) {
+        let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .bold).applying(.init(paletteColors: [color]))
+        guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) else { return }
+        let s = img.size
+        img.draw(in: NSRect(x: center.x - s.width / 2, y: center.y - s.height / 2, width: s.width, height: s.height),
+                 from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+
+    /// Covered points read as done: their text drops to secondary ink (a temporary attribute, so the text
+    /// itself and the undo stack don't change).
+    func applyPointTint() {
+        guard let lm = layoutManager else { return }
+        let ns = string as NSString
+        lm.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: ns.length))
+        guard mode == .points, let statuses = pointStatuses else { return }
+        var loc = 0, index = 0
+        while loc < ns.length {
+            let r = ns.paragraphRange(for: NSRange(location: loc, length: 0))
+            defer { loc = NSMaxRange(r) }
+            let trimmed = ns.substring(with: r).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !ManuscriptStyle.isDirection(trimmed) else { continue }
+            if index < statuses.count, statuses[index] == .covered {
+                var body = r
+                if let m = ManuscriptStyle.markerRange(in: ns.substring(with: r)) {
+                    body = NSRange(location: r.location + NSMaxRange(m), length: r.length - NSMaxRange(m))
+                }
+                lm.addTemporaryAttribute(.foregroundColor, value: ManuscriptStyle.ink2, forCharacterRange: body)
+            }
+            index += 1
         }
     }
 }
 
-/// Transparent strip left of the text column. A separate view, because NSTextView clips its own drawing
-/// to the text area.
-final class GutterView: NSView {
+/// Transparent strip left of the text column.
+final class MarginView: NSView {
     weak var owner: ManuscriptTextView?
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func draw(_ dirtyRect: NSRect) { owner?.drawGutter() }
+    override func draw(_ dirtyRect: NSRect) { owner?.drawMargin() }
 }
 
 // MARK: - SwiftUI bridge
@@ -270,8 +363,8 @@ final class GutterView: NSView {
 struct ManuscriptEditor<Header: View>: NSViewRepresentable {
     var text: String
     var mode: PromptMode
-    var wpm: Double
     var liveParagraph: Int?
+    var leftOffParagraph: Int?
     var pointStatuses: [PointStatus]?
     var onChange: (String) -> Void
     @ViewBuilder var header: () -> Header
@@ -286,6 +379,7 @@ struct ManuscriptEditor<Header: View>: NSViewRepresentable {
         scroll.scrollerStyle = .overlay
         scroll.borderType = .noBorder
         scroll.findBarPosition = .aboveContent
+        scroll.automaticallyAdjustsContentInsets = false
 
         let tv = ManuscriptTextView(usingTextLayoutManager: false)
         tv.autoresizingMask = [.width]
@@ -294,7 +388,9 @@ struct ManuscriptEditor<Header: View>: NSViewRepresentable {
         tv.minSize = NSSize(width: 0, height: 0)
         tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
         tv.textContainer?.widthTracksTextView = false
-        tv.textContainerInset = NSSize(width: 0, height: (ManuscriptStyle.headerTop + ManuscriptStyle.headerHeight) / 2 + 40)
+        tv.textContainer?.lineFragmentPadding = 0
+        // The origin is overridden (header on top); the inset only sizes the document: top + bottom room.
+        tv.textContainerInset = NSSize(width: 0, height: (ManuscriptStyle.textTop + ManuscriptStyle.bottomRoom) / 2)
         tv.drawsBackground = false
         tv.isRichText = false
         tv.importsGraphics = false
@@ -306,14 +402,13 @@ struct ManuscriptEditor<Header: View>: NSViewRepresentable {
         tv.isAutomaticDashSubstitutionEnabled = true
         tv.isAutomaticTextReplacementEnabled = true
         tv.smartInsertDeleteEnabled = true
-        tv.insertionPointColor = ManuscriptStyle.cueInk
+        tv.insertionPointColor = ManuscriptStyle.halo
         tv.selectedTextAttributes = [.backgroundColor: ManuscriptStyle.selection]
         tv.mode = mode
-        tv.wpm = wpm
         tv.typingAttributes = ManuscriptStyle.bodyAttributes(mode)
         tv.delegate = context.coordinator
         tv.textStorage?.delegate = context.coordinator
-        tv.setAccessibilityLabel("Script")
+        tv.setAccessibilityLabel(mode == .points ? "Talking points" : "Script")
 
         let host = NSHostingView(rootView: header())
         host.sizingOptions = []
@@ -335,11 +430,13 @@ struct ManuscriptEditor<Header: View>: NSViewRepresentable {
             tv.mode = mode
             tv.typingAttributes = ManuscriptStyle.bodyAttributes(mode)
             if let s = tv.textStorage { s.beginEditing(); ManuscriptStyle.apply(to: s, mode: mode); s.endEditing() }
+            tv.setAccessibilityLabel(mode == .points ? "Talking points" : "Script")
+            tv.applyPointTint()
             tv.needsDisplay = true
         }
         if !c.isEditing, tv.string != text { c.load(text) }
-        tv.wpm = wpm
         tv.liveParagraph = liveParagraph
+        tv.leftOffParagraph = leftOffParagraph
         tv.pointStatuses = pointStatuses
         (tv.headerView as? NSHostingView<Header>)?.rootView = header()
     }
@@ -360,6 +457,7 @@ struct ManuscriptEditor<Header: View>: NSViewRepresentable {
             ManuscriptStyle.apply(to: s, mode: parent.mode)
             s.endEditing()
             undo.removeAllActions()
+            tv.applyPointTint()
             tv.needsDisplay = true
         }
 

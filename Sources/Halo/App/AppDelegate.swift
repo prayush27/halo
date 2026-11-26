@@ -15,7 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         HaloIntegrations.register() // [Integrations] hotkeys, CLI flags (--self-test, --integration-checks, --import)
         Integrations.didLaunch()
         HaloLaunch.didFinishLaunching()
-        EditorSnapshots.runIfRequested() // [Editor] --snapshot-editor=DIR renders the script desk in light/dark states
+        EditorRenders.runIfRequested() // [Editor] --snapshot-editor=DIR renders the editor in light/dark states
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -53,26 +53,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         m.isLive ? m.stop() : m.goLiveWithSelection()
     }
 
-    /// ⌘↩: go live with the selected script, or "from the top" while live.
+    /// ⌘↩: go live with the selected script, or start over while live.
     @objc func goLiveOrRestart() {
         let m = AppModel.shared
         m.isLive ? m.restart() : m.goLiveWithSelection()
     }
 
+    @objc func stopLive() { AppModel.shared.stop() }
+    /// Kept for older callers; same as Stop.
     @objc func cut() { AppModel.shared.stop() }
 
     @objc func newScript() {
         showEditor()
-        AppModel.shared.newDocument(title: "")
+        ScriptActions.newScript()
+    }
+
+    @objc func newTalkingPoints() {
+        showEditor()
+        ScriptActions.newScript(mode: .points)
+    }
+
+    @objc func importScript() { IntegrationUI.showImportPanel() }
+    @objc func importKeynote() { Task { await SlideSync.shared.importOpenDeck(from: .keynote) } }
+    @objc func importPowerPoint() { Task { await SlideSync.shared.importOpenDeck(from: .powerpoint) } }
+    @objc func toggleSlides() { SlideSync.shared.toggle() }
+    @objc func checkHidden() { showEditor(); HiddenCheck.shared.run() }
+    @objc func findScript() { showEditor(); EditorState.shared.focusSearch = true }
+    @objc func calibrate() { OverlayController.shared.beginCalibration() }
+    @objc func lastReport() { RehearsalReportWindow.showLast() }
+    @objc func welcome() { OnboardingWindow.show() }
+    @objc func setFollow(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let m = FollowMode(rawValue: raw) else { return }
+        AppModel.shared.settings.followMode = m
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let m = AppModel.shared
         switch item.action {
         case #selector(goLiveOrRestart):
-            item.title = m.isLive ? "From the top" : "Go live"
+            item.title = m.isLive ? "Start over" : "Go live"
             return m.isLive || (m.selectedDocument.map { !ScriptStats($0, wpm: m.deskWPM).isEmpty } ?? false)
-        case #selector(cut): return m.isLive
+        case #selector(stopLive), #selector(cut): return m.isLive
+        case #selector(setFollow(_:)):
+            item.state = (item.representedObject as? String) == m.settings.followMode.rawValue ? .on : .off
+            return true
+        case #selector(toggleSlides):
+            item.state = SlideSync.shared.isFollowing ? .on : .off
+            return true
         default: return true
         }
     }
@@ -83,18 +110,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         StatusMenuController.shared.install()
     }
 
+    private func add(_ menu: NSMenu, _ title: String, _ action: Selector?, _ key: String = "",
+                     _ mods: NSEvent.ModifierFlags = .command, target: AnyObject? = nil) -> NSMenuItem {
+        let i = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+        i.keyEquivalentModifierMask = mods
+        i.target = target ?? (action.map { responds(to: $0) } == true ? self : nil)
+        return i
+    }
+
+    /// The main menu, in sentence case like the rest of Halo (DESIGN-v2 §3.3).
     private func setUpMainMenu() {
         let main = NSMenu()
+
         let appItem = NSMenuItem(); main.addItem(appItem)
-        let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About Halo", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-        appMenu.addItem(.separator())
-        let settings = appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
-        settings.target = self
-        appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Hide Halo", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        appMenu.addItem(withTitle: "Quit Halo", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        appItem.submenu = appMenu
+        let app = NSMenu()
+        _ = add(app, "About Halo", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), target: NSApp)
+        app.addItem(.separator())
+        _ = add(app, "Settings…", #selector(showSettings), ",")
+        _ = add(app, "Show the introduction", #selector(welcome))
+        app.addItem(.separator())
+        _ = add(app, "Hide Halo", #selector(NSApplication.hide(_:)), "h", target: NSApp)
+        _ = add(app, "Hide others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option], target: NSApp)
+        _ = add(app, "Show all", #selector(NSApplication.unhideAllApplications(_:)), target: NSApp)
+        app.addItem(.separator())
+        _ = add(app, "Quit Halo", #selector(NSApplication.terminate(_:)), "q", target: NSApp)
+        appItem.submenu = app
+
+        let fileItem = NSMenuItem(); main.addItem(fileItem)
+        let file = NSMenu(title: "File")
+        _ = add(file, "New script", #selector(newScript), "n")
+        _ = add(file, "New talking points", #selector(newTalkingPoints), "n", [.command, .shift])
+        _ = add(file, "Import…", #selector(importScript), "o")
+        let notes = file.addItem(withTitle: "Import notes from", action: nil, keyEquivalent: "")
+        let notesMenu = NSMenu()
+        _ = add(notesMenu, "Keynote", #selector(importKeynote))
+        _ = add(notesMenu, "PowerPoint", #selector(importPowerPoint))
+        notes.submenu = notesMenu
+        file.addItem(.separator())
+        let close = file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        close.target = nil
+        fileItem.submenu = file
 
         let editItem = NSMenuItem(); main.addItem(editItem)
         let edit = NSMenu(title: "Edit")
@@ -104,42 +159,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: "Select all", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         edit.addItem(.separator())
         let findItem = NSMenuItem(title: "Find", action: nil, keyEquivalent: "")
         let find = NSMenu(title: "Find")
         for (title, key, mods, action) in [("Find…", "f", NSEvent.ModifierFlags.command, NSTextFinder.Action.showFindInterface),
-                                           ("Find and Replace…", "f", [.command, .option], .showReplaceInterface),
-                                           ("Find Next", "g", .command, .nextMatch),
-                                           ("Find Previous", "g", [.command, .shift], .previousMatch),
-                                           ("Use Selection for Find", "e", .command, .setSearchString)] {
+                                           ("Find and replace…", "f", [.command, .option], .showReplaceInterface),
+                                           ("Find next", "g", .command, .nextMatch),
+                                           ("Find previous", "g", [.command, .shift], .previousMatch),
+                                           ("Use selection for find", "e", .command, .setSearchString)] {
             let i = find.addItem(withTitle: title, action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: key)
             i.keyEquivalentModifierMask = mods
             i.tag = action.rawValue
         }
+        find.addItem(.separator())
+        _ = add(find, "Search scripts", #selector(findScript), "f", [.command, .control])
         findItem.submenu = find
         edit.addItem(findItem)
+        edit.addItem(.separator())
+        let spelling = NSMenuItem(title: "Spelling", action: nil, keyEquivalent: "")
+        let spellMenu = NSMenu(title: "Spelling")
+        spellMenu.addItem(withTitle: "Check spelling while typing", action: #selector(NSTextView.toggleContinuousSpellChecking(_:)), keyEquivalent: "")
+        spellMenu.addItem(withTitle: "Show spelling and grammar", action: #selector(NSText.showGuessPanel(_:)), keyEquivalent: ":")
+        spelling.submenu = spellMenu
+        edit.addItem(spelling)
         editItem.submenu = edit
 
-        // Show: the transport, with the same keys the console bar advertises.
-        let showItem = NSMenuItem(); main.addItem(showItem)
-        let show = NSMenu(title: "Show")
-        let go = show.addItem(withTitle: "Go live", action: #selector(goLiveOrRestart), keyEquivalent: "\r")
-        go.target = self
-        let cut = show.addItem(withTitle: "Cut", action: #selector(cut), keyEquivalent: ".")
-        cut.target = self
-        show.addItem(.separator())
-        let desk = show.addItem(withTitle: "Scripts", action: #selector(showEditor), keyEquivalent: "0")
-        desk.target = self
-        show.autoenablesItems = true
-        showItem.submenu = show
+        // Prompter: going live and how the prompter moves.
+        let prompterItem = NSMenuItem(); main.addItem(prompterItem)
+        let prompter = NSMenu(title: "Prompter")
+        _ = add(prompter, "Go live", #selector(goLiveOrRestart), "\r")
+        _ = add(prompter, "Stop", #selector(stopLive), ".")
+        prompter.addItem(.separator())
+        for m in FollowMode.allCases {
+            let title = m == .voice ? "Follow voice" : (m == .autoScroll ? "Steady scroll" : "Manual")
+            let i = add(prompter, title, #selector(setFollow(_:)))
+            i.representedObject = m.rawValue
+        }
+        _ = add(prompter, "Follow slides", #selector(toggleSlides), "f", [.command, .shift])
+        prompter.addItem(.separator())
+        _ = add(prompter, "Adjust position…", #selector(calibrate))
+        _ = add(prompter, "Check if Halo is hidden", #selector(checkHidden))
+        _ = add(prompter, "Last rehearsal", #selector(lastReport))
+        prompterItem.submenu = prompter
 
         let windowItem = NSMenuItem(); main.addItem(windowItem)
         let win = NSMenu(title: "Window")
         win.addItem(withTitle: "Minimize", action: #selector(NSWindow.miniaturize(_:)), keyEquivalent: "m")
-        win.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        win.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        win.addItem(.separator())
+        _ = add(win, "Halo", #selector(showEditor), "0")
         windowItem.submenu = win
-        IntegrationMenu.shared.installMainMenu(main) // [Integrations] File menu: Import (⌘O), slide notes, self-test
+        // [Integrations] Import, slide notes and Follow slides now live in File and Prompter above
+        // (IntegrationMenu.installMainMenu is no longer called; its items were title case and duplicated these).
         NSApp.windowsMenu = win
         NSApp.mainMenu = main
     }
