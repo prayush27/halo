@@ -2,320 +2,64 @@ import AppKit
 import SwiftUI
 import HaloCore
 
-// The editor, "the general screen" (DESIGN-v2 §7.3): an inset sidebar of scripts on the left, the script
-// typeset like a book on a full-bleed page on the right, a few floating controls along the top, and the
-// window notch hanging from the top centre. Nothing at the bottom but one quiet line of facts.
+// The editor (DESIGN-v3): the same window, the list slid away, a plain writing surface at full width.
+// Title in 22 Semibold, a quiet "Script / Talking points" text toggle under it, the body in SF Pro Text 17
+// at a 640 pt measure. The window notch (drawn by MainRootView) stays at the top as the go-live control.
+// One line at the bottom: "612 words · about 4 min". Follow mode and everything else live in menus.
 
 /// Editor UI state that more than one view (and the menus) touch.
 @MainActor
 final class EditorState: ObservableObject {
     static let shared = EditorState()
+    /// Home's type-to-filter query.
     @Published var search = ""
+    /// Set by Edit ▸ Find ▸ Search scripts: Home takes focus for typing.
     @Published var focusSearch = false
+    /// The script being renamed (inline in the list, or the title field in the editor).
     @Published var renaming: UUID?
     @Published var lastDeleted: (doc: ScriptDocument, index: Int)?
 }
 
 struct EditorView: View {
     @EnvironmentObject var model: AppModel
-    /// Snapshot hook: draw the file-drop overlay as if a file were being dragged over the window.
-    var showDropOverlay = false
-
-    @State private var dropTargeted = false
-    @State private var lift: Lift?
+    let docID: UUID
     @ObservedObject private var places = ReadingPlaces.shared
-
-    static let sidebarWidth: CGFloat = 268
-    static let sidebarInset: CGFloat = 8
-    static var sidebarColumn: CGFloat { sidebarWidth + sidebarInset * 2 }
+    @State private var dropTargeted = false
 
     var body: some View {
-        GeometryReader { geo in
-            HStack(spacing: 0) {
-                ScriptSidebar()
-                    .frame(width: Self.sidebarWidth)
-                    .padding(Self.sidebarInset)
-                EditorPage(dropTargeted: dropTargeted || showDropOverlay)
+        ZStack(alignment: .top) {
+            HaloColor.window
+            if let doc = model.documents.first(where: { $0.id == docID }) {
+                ManuscriptEditor(text: doc.body, mode: doc.mode,
+                                 liveParagraph: liveParagraph(doc),
+                                 leftOffParagraph: doc.mode == .script ? places[docID] : nil,
+                                 pointStatuses: pointStatuses(doc),
+                                 onChange: { new in
+                                     guard var d = model.documents.first(where: { $0.id == docID }), d.body != new else { return }
+                                     d.body = new
+                                     model.selectedDocument = d
+                                 }) {
+                    EditorHeader(docID: docID).environmentObject(model)
+                }
+                .id(docID)
             }
-            .background(HaloColor.canvas)
-            .overlay(alignment: .top) {
-                EditorToolbar(windowWidth: geo.size.width)
-            }
-            .overlay(alignment: .topLeading) {
-                if let lift { LiftView(lift: lift, windowWidth: geo.size.width) }
-            }
+            // Text scrolling up fades out under the titlebar and the notch instead of being cut.
+            LinearGradient(colors: [HaloColor.window, HaloColor.window.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 64)
+                .allowsHitTesting(false)
+            VStack { Spacer(); EditorFooter(docID: docID) }
         }
         .ignoresSafeArea()
-        .frame(minWidth: 980, minHeight: 640)
-        // Drop files anywhere on the window to import them as new scripts.
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { IntegrationUI.handleDrop($0) }
-        .onChange(of: model.isLive) { was, live in
-            if live && !was { beginLift() }
-            if !live { lift = nil }
-        }
+        .onChange(of: dropTargeted) { _, t in HomeDrop.shared.targeted = t }
         .onChange(of: model.position) { _, p in rememberPlace(p) }
     }
 
-    /// Remembers the paragraph you're on, so the gold bar can show where you left off next time.
+    /// Remembers the paragraph you're on, so the margin can show where you left off next time.
     private func rememberPlace(_ p: Int) {
         guard model.isLive, let doc = model.liveDocument, doc.mode == .script, !model.words.isEmpty,
               model.documents.contains(where: { $0.id == doc.id }) else { return }
         places[doc.id] = model.words[min(p, model.words.count - 1)].paragraph
-    }
-
-    /// Going live: the line you're on lifts up into the window notch while the real prompter drops from the
-    /// camera (DESIGN-v2 §7.3). Skipped with Reduce Motion.
-    private func beginLift() {
-        guard HaloMotion.respecting(HaloMotion.bloom) != nil,
-              let doc = model.selectedDocument, model.isLive(doc.id), doc.mode == .script,
-              let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView?.firstManuscript != nil }),
-              let tv = window.contentView?.firstManuscript,
-              let line = tv.liftLine(paragraph: places[doc.id] ?? 0),
-              let content = window.contentView else { return }
-        let r = tv.convert(line.rect, to: content)
-        let top = content.isFlipped ? r.minY : content.bounds.height - r.maxY
-        lift = Lift(text: line.text, origin: CGPoint(x: r.minX, y: top), width: r.width)
-    }
-}
-
-// MARK: - Toolbar
-
-/// Floating controls along the top. Left: back to Home and the "…" menu. Right: mode, follow, Go live.
-/// Both groups stay clear of the window notch; the right group trims its labels when the window is narrow.
-struct EditorToolbar: View {
-    @EnvironmentObject var model: AppModel
-    var windowWidth: CGFloat
-    static let height: CGFloat = 54
-    private let notchWidth: CGFloat = 132
-
-    var body: some View {
-        let half = windowWidth / 2
-        let clear = notchWidth / 2 + 10
-        let leftRoom = max(0, half - clear - EditorView.sidebarColumn - 4)
-        let rightRoom = max(0, half - clear - 14)
-        ZStack(alignment: .top) {
-            Color.clear.frame(height: Self.height)
-                .contentShape(Rectangle())
-                .gesture(WindowDragGesture())
-            HStack(spacing: 0) {
-                Spacer().frame(width: EditorView.sidebarColumn + 4)
-                ViewThatFits(in: .horizontal) {
-                    leading(showLabel: true)
-                    leading(showLabel: false)
-                }
-                .frame(width: leftRoom, alignment: .leading)
-                Spacer(minLength: 0)
-                ViewThatFits(in: .horizontal) {
-                    trailing(compact: false, hint: true)
-                    trailing(compact: false, hint: false)
-                    trailing(compact: true, hint: false)
-                }
-                .frame(width: rightRoom, alignment: .trailing)
-            }
-            .padding(.trailing, 14)
-            .frame(height: Self.height)
-            WindowNotch(lit: model.isLive)
-                .animation(HaloMotion.respecting(model.isLive ? HaloMotion.ignite : HaloMotion.cool), value: model.isLive)
-                .help(model.isLive ? "Live" : "")
-        }
-    }
-
-    private func leading(showLabel: Bool) -> some View {
-        HStack(spacing: 8) {
-            Button { MainNavigation.shared.showHome() } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "chevron.left").font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(HaloColor.ink)
-                        .frame(width: 30, height: 30)
-                        .haloGlass(in: Circle())
-                    if showLabel {
-                        Text("Scripts").font(HaloType.sf(13, .medium)).foregroundStyle(HaloColor.inkSecondary)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Back to all scripts")
-            .accessibilityLabel("Back to scripts")
-            MoreMenu()
-        }
-        .fixedSize()
-    }
-
-    private func trailing(compact: Bool, hint: Bool) -> some View {
-        let doc = model.selectedDocument
-        let empty = doc.map { ScriptStats($0, wpm: model.deskWPM).isEmpty } ?? true
-        return HStack(spacing: 10) {
-            HaloSegmented(selection: Binding(get: { doc?.mode ?? .script },
-                                             set: { m in if let id = doc?.id { model.setMode(m, for: id) } }),
-                          options: [.init(PromptMode.script, "Script", glyph: .script),
-                                    .init(PromptMode.points, compact ? "Points" : "Talking points", glyph: .points)],
-                          compact: compact)
-                .padding(2)
-                .haloGlass(in: Capsule())
-                .disabled(doc == nil)
-            FollowMenu(compact: compact)
-            GoLiveButton(isLive: model.isLive, elapsed: model.elapsed, shortcutHint: hint) {
-                if model.isLive { model.stop() } else { model.goLiveWithSelection() }
-            }
-            .disabled(!model.isLive && empty)
-            .help(model.isLive ? "Stop (⌘.)" : "Go live (⌘↩)")
-        }
-        .fixedSize()
-    }
-}
-
-/// "Follow voice ⌄": how the prompter moves. A real menu, so it reads and behaves like one.
-struct FollowMenu: View {
-    @EnvironmentObject var model: AppModel
-    var compact = false
-
-    static func title(_ m: FollowMode) -> String {
-        switch m { case .voice: "Follow voice"; case .autoScroll: "Steady scroll"; case .manual: "Manual" }
-    }
-    static func symbol(_ m: FollowMode) -> String {
-        switch m { case .voice: "waveform"; case .autoScroll: "metronome"; case .manual: "hand.point.up.left" }
-    }
-    static func help(_ m: FollowMode) -> String {
-        switch m {
-        case .voice: "The prompter moves as you say each word."
-        case .autoScroll: "The prompter scrolls at your pace and waits when you stop talking."
-        case .manual: "The prompter moves only when you press the arrow keys."
-        }
-    }
-
-    var body: some View {
-        let m = model.settings.followMode
-        Menu {
-            Picker("Follow", selection: $model.settings.followMode) {
-                ForEach(FollowMode.allCases) { mode in
-                    Label(Self.title(mode), systemImage: Self.symbol(mode)).tag(mode)
-                }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: Self.symbol(m)).font(.system(size: 12, weight: .medium))
-                if !compact { Text(Self.title(m)).font(HaloType.sf(12.5, .medium)) }
-                Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .bold)).foregroundStyle(HaloColor.inkTertiary)
-            }
-            .foregroundStyle(HaloColor.ink)
-            .padding(.horizontal, 12).frame(height: 30)
-            .haloGlass(in: Capsule())
-            .contentShape(Capsule())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help(Self.help(m))
-        .accessibilityLabel(Self.title(m))
-    }
-}
-
-/// The "…" menu: things you do now and then (import, slides, the hidden check, rename, delete).
-struct MoreMenu: View {
-    @EnvironmentObject var model: AppModel
-    @ObservedObject var sync = SlideSync.shared
-
-    var body: some View {
-        Menu {
-            Button("New script") { ScriptActions.newScript() }
-            Button("New talking points") { ScriptActions.newScript(mode: .points) }
-            Button("Import…") { IntegrationUI.showImportPanel() }
-            Menu("Import notes from") {
-                Button("Keynote") { Task { await SlideSync.shared.importOpenDeck(from: .keynote) } }
-                Button("PowerPoint") { Task { await SlideSync.shared.importOpenDeck(from: .powerpoint) } }
-            }
-            Divider()
-            Toggle("Follow slides", isOn: Binding(get: { sync.isFollowing }, set: { $0 ? sync.start() : sync.stop() }))
-            Button("Check if Halo is hidden") { HiddenCheck.shared.run() }
-            if let doc = model.selectedDocument {
-                Divider()
-                Button("Rename") { EditorState.shared.renaming = doc.id }
-                Button("Duplicate") { model.duplicateDocument(doc.id) }
-                Button("Delete…", role: .destructive) { ScriptActions.confirmDelete() }
-            }
-        } label: {
-            Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium))
-                .foregroundStyle(HaloColor.ink)
-                .frame(width: 30, height: 30)
-                .haloGlass(in: Circle())
-                .contentShape(Circle())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("More")
-        .accessibilityLabel("More")
-    }
-}
-
-// MARK: - Page
-
-/// The right-hand column: a full-bleed page (not a card) with the script centred on it.
-struct EditorPage: View {
-    @EnvironmentObject var model: AppModel
-    var dropTargeted: Bool
-
-    var body: some View {
-        ZStack {
-            HaloColor.page
-            if let doc = model.selectedDocument {
-                ManuscriptPage(docID: doc.id).id(doc.id)
-            } else {
-                emptyState
-                    .padding(.top, EditorToolbar.height)
-            }
-            if dropTargeted { DropOverlay().transition(.opacity) }
-        }
-        .overlay(alignment: .bottom) { PageFooter() }
-        .animation(HaloMotion.respecting(HaloMotion.hover), value: dropTargeted)
-    }
-
-    @ViewBuilder
-    private var emptyState: some View {
-        if model.documents.isEmpty {
-            EmptyState(slate: "", line: "No scripts yet",
-                       note: "Paste a script, or type one. Halo will read along with you.") {
-                Button("New script") { ScriptActions.newScript() }.buttonStyle(.haloPrimary)
-                Button("Import…") { IntegrationUI.showImportPanel() }.buttonStyle(.haloSecondary)
-            }
-        } else {
-            EmptyState(slate: "", line: "Choose a script", note: "Or start a new one with ⌘N.")
-        }
-    }
-}
-
-struct ManuscriptPage: View {
-    @EnvironmentObject var model: AppModel
-    @ObservedObject var places = ReadingPlaces.shared
-    let docID: UUID
-
-    var body: some View {
-        if let doc = model.documents.first(where: { $0.id == docID }) {
-            ManuscriptEditor(text: doc.body, mode: doc.mode,
-                             liveParagraph: liveParagraph(doc),
-                             leftOffParagraph: doc.mode == .script ? places[docID] : nil,
-                             pointStatuses: pointStatuses(doc),
-                             onChange: { new in
-                                 guard var d = model.documents.first(where: { $0.id == docID }), d.body != new else { return }
-                                 d.body = new
-                                 model.selectedDocument = d
-                             }) {
-                PageHeader(docID: docID).environmentObject(model)
-            }
-            .padding(.top, EditorToolbar.height)
-            .overlay(alignment: .top) {
-                // Text scrolling up fades out under the toolbar instead of being cut by a line.
-                LinearGradient(colors: [HaloColor.page, HaloColor.page.opacity(0)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 18)
-                    .padding(.top, EditorToolbar.height)
-                    .allowsHitTesting(false)
-            }
-        }
     }
 
     private func liveParagraph(_ doc: ScriptDocument) -> Int? {
@@ -330,17 +74,18 @@ struct ManuscriptPage: View {
     }
 }
 
-/// The script's title (New York Bold 30) and its note line (SF 13, secondary). Both editable; both scroll
-/// with the page.
-struct PageHeader: View {
+// MARK: - Header
+
+/// Title (22 Semibold) and the quiet mode toggle under it. Both scroll with the text.
+struct EditorHeader: View {
     @EnvironmentObject var model: AppModel
-    @ObservedObject var notes = ScriptNotes.shared
+    @ObservedObject private var state = EditorState.shared
     let docID: UUID
     @FocusState private var titleFocused: Bool
 
     var body: some View {
         let doc = model.documents.first { $0.id == docID }
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 10) {
             TextField("", text: Binding(
                 get: { doc?.title ?? "" },
                 set: { new in
@@ -348,33 +93,29 @@ struct PageHeader: View {
                     d.title = new; model.selectedDocument = d
                 }))
                 .textFieldStyle(.plain)
-                .haloText(.pageTitle)
+                .font(HaloFont.title)
+                .tracking(HaloFont.titleTracking)
                 .foregroundStyle(HaloColor.ink)
                 .focused($titleFocused)
                 .onSubmit { focusPage() }
                 .background(alignment: .leading) {
                     if (doc?.title ?? "").isEmpty {
-                        Text("Untitled").haloText(.pageTitle).foregroundStyle(HaloColor.inkTertiary).allowsHitTesting(false)
+                        Text("Untitled").font(HaloFont.title).tracking(HaloFont.titleTracking)
+                            .foregroundStyle(HaloColor.ink3).allowsHitTesting(false)
                     }
                 }
                 .accessibilityLabel("Title")
-            TextField("", text: Binding(get: { notes[docID] }, set: { notes[docID] = $0 }))
-                .textFieldStyle(.plain)
-                .font(HaloType.sf(13))
-                .foregroundStyle(HaloColor.inkSecondary)
-                .onSubmit { focusPage() }
-                .background(alignment: .leading) {
-                    if notes[docID].isEmpty {
-                        Text("Add a note: who it's for, when").font(HaloType.sf(13))
-                            .foregroundStyle(HaloColor.inkTertiary).allowsHitTesting(false)
-                    }
-                }
-                .accessibilityLabel("Note")
+            ModeToggle(mode: doc?.mode ?? .script) { m in model.setMode(m, for: docID) }
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .onAppear {
             if let doc, doc.title.isEmpty, doc.body.isEmpty { DispatchQueue.main.async { titleFocused = true } }
+        }
+        .onChange(of: state.renaming) { _, id in
+            guard id == docID else { return }
+            titleFocused = true
+            state.renaming = nil
         }
     }
 
@@ -383,131 +124,133 @@ struct PageHeader: View {
     }
 }
 
-// MARK: - Footer
-
-/// One caption at the bottom centre ("612 words · About 4 min · Edited 2 min ago"), with quiet status lines
-/// above it only when they're true (slides being followed, a problem to report).
-struct PageFooter: View {
-    @EnvironmentObject var model: AppModel
-    @ObservedObject var sync = SlideSync.shared
+/// "Script   Talking points": two words, the current one in ink, the other in ink3. Not a pill bar.
+struct ModeToggle: View {
+    var mode: PromptMode
+    var set: (PromptMode) -> Void
 
     var body: some View {
-        VStack(spacing: 8) {
+        HStack(spacing: 16) {
+            option(.script, "Script")
+            option(.points, "Talking points")
+        }
+    }
+
+    private func option(_ m: PromptMode, _ label: String) -> some View {
+        Button { set(m) } label: {
+            Text(label)
+                .font(HaloFont.body)
+                .foregroundStyle(m == mode ? HaloColor.ink : HaloColor.ink3)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .animation(HaloMotion.ui, value: mode)
+        .accessibilityAddTraits(m == mode ? .isSelected : [])
+    }
+}
+
+// MARK: - Footer
+
+/// One line in ink3: "612 words · about 4 min" (or "6 points"). A problem to report replaces it.
+struct EditorFooter: View {
+    @EnvironmentObject var model: AppModel
+    let docID: UUID
+
+    var body: some View {
+        Group {
             if let msg = model.statusMessage {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.circle").font(.system(size: 11.5, weight: .medium))
-                    Text(msg).lineLimit(1)
-                    Button { model.statusMessage = nil } label: {
-                        Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
-                    }
-                    .buttonStyle(.plain).foregroundStyle(HaloColor.inkTertiary)
-                    .accessibilityLabel("Dismiss")
+                Button { model.statusMessage = nil } label: {
+                    Text(msg).foregroundStyle(HaloColor.ink2)
                 }
-                .font(HaloType.sf(12)).foregroundStyle(HaloColor.skipped)
-            }
-            if sync.isFollowing {
-                HStack(spacing: 6) {
-                    StatusItem(symbol: "play.rectangle", text: slideLine, ok: sync.currentSlide != nil)
-                    Button("Stop") { sync.stop() }
-                        .buttonStyle(.plain).font(HaloType.sf(12, .medium)).foregroundStyle(HaloColor.ink)
-                }
-            }
-            if let doc = model.selectedDocument {
-                TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                    Text(meta(doc, now: ctx.date))
-                        .font(HaloType.sf(11.5)).monospacedDigit()
-                        .foregroundStyle(HaloColor.inkTertiary)
-                }
+                .buttonStyle(.plain)
+                .help("Dismiss")
+            } else if let doc = model.documents.first(where: { $0.id == docID }) {
+                Text(line(doc)).foregroundStyle(HaloColor.ink3)
             }
         }
-        .padding(.top, 28).padding(.bottom, 16)
+        .font(HaloFont.secondary)
+        .monospacedDigit()
+        .lineLimit(1)
+        .padding(.top, 24).padding(.bottom, 14)
         .frame(maxWidth: .infinity)
-        .background(LinearGradient(colors: [HaloColor.page.opacity(0), HaloColor.page.opacity(0.94), HaloColor.page],
-                                   startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.6)).allowsHitTesting(false))
+        .background(LinearGradient(colors: [HaloColor.window.opacity(0), HaloColor.window],
+                                   startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.55)).allowsHitTesting(false))
     }
 
-    private var slideLine: String {
-        if let app = sync.activeApp, let n = sync.currentSlide { return "Following \(app.name), slide \(n)" }
-        let open = SlideApp.allCases.filter(\.isRunning)
-        if let app = open.first { return "\(app.name) is open. Slides will follow along." }
-        return "Open Keynote or PowerPoint and slides will follow along."
-    }
-
-    private func meta(_ doc: ScriptDocument, now: Date) -> String {
+    private func line(_ doc: ScriptDocument) -> String {
         let s = ScriptStats(doc, wpm: model.deskWPM)
-        var parts: [String] = []
         if doc.mode == .points {
-            parts.append(s.detail)
+            var parts = [s.detail]
             if model.isLive(doc.id) {
                 parts.append("\(model.pointStates.filter { $0.status == .covered }.count) covered")
             }
-        } else {
-            if s.words > 0 {
-                parts.append("\(s.words.formatted()) word\(s.words == 1 ? "" : "s")")
-                parts.append(HaloFormat.aboutLength(words: s.words, wpm: model.deskWPM))
-            } else {
-                parts.append("No words yet")
-            }
+            return parts.joined(separator: " · ")
         }
-        parts.append(EditedFormat.string(doc.updatedAt, now: now))
-        return parts.joined(separator: "  ·  ")
+        guard s.words > 0 else { return "" }
+        let minutes = Double(s.words) / model.deskWPM
+        let about = minutes < 1 ? "under a minute" : "about \(Int(minutes.rounded())) min"
+        return "\(s.words.formatted()) word\(s.words == 1 ? "" : "s") · \(about)"
     }
 }
 
-// MARK: - Drop overlay
+// MARK: - Menu
 
-/// Dragging a file over the window: the page dims, a dashed outline, one plain sentence.
-struct DropOverlay: View {
+/// The editor's one titlebar control: "…". Things you do now and then.
+struct EditorMoreMenu: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject private var sync = SlideSync.shared
+
     var body: some View {
-        ZStack {
-            HaloColor.page.opacity(0.94)
-            RoundedRectangle(cornerRadius: HaloRadius.panel, style: .continuous)
-                .strokeBorder(HaloColor.inkTertiary, style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
-                .padding(.horizontal, 28).padding(.top, EditorToolbar.height + 8).padding(.bottom, 28)
-            VStack(spacing: 10) {
-                Image(systemName: "arrow.down.doc").font(.system(size: 30, weight: .regular))
-                    .foregroundStyle(HaloColor.inkSecondary)
-                    .padding(.bottom, 4)
-                Text("Drop to import").haloText(.title).foregroundStyle(HaloColor.ink)
-                Text("Each file becomes a new script. Text, Markdown, Word, PDF, PowerPoint or Keynote.")
-                    .haloText(.body).foregroundStyle(HaloColor.inkSecondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 300)
+        Menu {
+            if let doc = model.selectedDocument {
+                Button("Rename") { EditorState.shared.renaming = doc.id }
+                Button("Duplicate") { model.duplicateDocument(doc.id) }
+                Button("Copy text") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(doc.body, forType: .string)
+                }
+                Divider()
             }
-            .padding(.top, EditorToolbar.height)
+            Picker("Follow", selection: $model.settings.followMode) {
+                ForEach(FollowMode.allCases) { m in Text(FollowMenu.title(m)).tag(m) }
+            }
+            Toggle("Follow slides", isOn: Binding(get: { sync.isFollowing }, set: { $0 ? sync.start() : sync.stop() }))
+            Divider()
+            Button("Import…") { IntegrationUI.showImportPanel() }
+            Menu("Import notes from") {
+                Button("Keynote") { Task { await SlideSync.shared.importOpenDeck(from: .keynote) } }
+                Button("PowerPoint") { Task { await SlideSync.shared.importOpenDeck(from: .powerpoint) } }
+            }
+            Button("Check if Halo is hidden") { HiddenCheck.shared.run() }
+            if model.selectedDocument != nil {
+                Divider()
+                Button("Delete…", role: .destructive) { ScriptActions.confirmDelete() }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .regular))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
         }
-        .allowsHitTesting(false)
+        .menuStyle(.button)
+        .buttonStyle(TitlebarButtonStyle())
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More")
+        .accessibilityLabel("More")
     }
 }
 
-// MARK: - Go live lift
-
-/// The line you're on, flying up into the window notch.
-struct Lift: Equatable {
-    var text: String
-    var origin: CGPoint
-    var width: CGFloat
-}
-
-private struct LiftView: View {
-    let lift: Lift
-    let windowWidth: CGFloat
-    @State private var flown = false
-
-    var body: some View {
-        Text(lift.text)
-            .haloText(.manuscript)
-            .foregroundStyle(HaloColor.ink)
-            .lineLimit(1)
-            .fixedSize()
-            .frame(width: lift.width, alignment: .leading)
-            .scaleEffect(flown ? 0.22 : 1, anchor: .center)
-            .opacity(flown ? 0 : 1)
-            .position(x: flown ? windowWidth / 2 : lift.origin.x + lift.width / 2,
-                      y: flown ? 10 : lift.origin.y + 14)
-            .allowsHitTesting(false)
-            .onAppear {
-                withAnimation(HaloMotion.bloom) { flown = true }
-            }
+/// Names for the follow modes (menus).
+enum FollowMenu {
+    static func title(_ m: FollowMode) -> String {
+        switch m { case .voice: "Follow voice"; case .autoScroll: "Steady scroll"; case .manual: "Manual" }
+    }
+    static func help(_ m: FollowMode) -> String {
+        switch m {
+        case .voice: "The prompter moves as you say each word."
+        case .autoScroll: "The prompter scrolls at your pace and waits when you stop talking."
+        case .manual: "The prompter moves only when you press the arrow keys."
+        }
     }
 }

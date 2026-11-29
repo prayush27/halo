@@ -2,46 +2,48 @@ import AppKit
 import SwiftUI
 import HaloCore
 
-// The script page: an NSTextView (TextKit 1) so we can restyle [stage directions] live, colour the caret
-// and selection, draw the gold "you're here" bar in the margin, and get find, spelling and undo for free.
-// Typeset per DESIGN-v2 §5: New York 19 at ≈1.5 line height, a column of at most 640 pt centred on the page.
+// The writing surface: an NSTextView (TextKit 1) so we can restyle [stage directions] live, colour the caret
+// and selection, draw the place bar in the margin, and get find, spelling and undo for free.
+// Typeset per DESIGN-v3: SF Pro Text 17 at 1.5 line height, a column of at most 640 pt centred in the window.
 
 // MARK: - Styling
 
 @MainActor
 enum ManuscriptStyle {
-    static let size: CGFloat = 19
-    /// New York 19 is ≈23.5 pt tall; +9.5 gives the 33 pt line pitch of the v2 render (≈1.5 × the x-height
-    /// rhythm people read as "book" leading).
-    static let lineSpacing: CGFloat = 9.5
-    /// Extra room a blank line adds between paragraphs (the render's 18 pt paragraph gap).
-    static let blankLine: CGFloat = 8.5
+    /// SF Pro Text 17 (DESIGN-v3 "Editor body").
+    static let size: CGFloat = 17
+    /// 17 pt SF is ≈20.3 pt tall; +5.2 gives the 1.5 line height (25.5 pt pitch).
+    static let lineSpacing: CGFloat = 5.2
+    /// Extra room a blank line adds between paragraphs.
+    static let blankLine: CGFloat = 10
     /// Space after each talking point.
-    static let pointSpacing: CGFloat = 14
+    static let pointSpacing: CGFloat = 10
     /// Room left of the column for the margin bar / point bullets.
     static let margin: CGFloat = 56
-    /// Top of the header (title + note) inside the scroll view.
-    static let headerTop: CGFloat = 40
-    static let headerHeight: CGFloat = 66
+    /// Top of the header (title + mode toggle) inside the scroll view: well clear of the notch.
+    static let headerTop: CGFloat = 104
+    static let headerHeight: CGFloat = 60
     /// Gap from the header to the first line of text.
-    static let headerGap: CGFloat = 24
-    /// Scroll room under the last line, so it can clear the footer caption.
-    static let bottomRoom: CGFloat = 140
+    static let headerGap: CGFloat = 20
+    /// Scroll room under the last line, so it can clear the footer line.
+    static let bottomRoom: CGFloat = 120
 
     static var textTop: CGFloat { headerTop + headerHeight + headerGap }
 
-    // v2 tokens as NSColors (HaloColor's are SwiftUI colours).
-    static let ink = HaloColor.dynamicNS(light: 0x1D1D1F, dark: 0xF5F5F7)
-    static let ink2 = HaloColor.dynamicNS(light: 0x6E6E73, dark: 0xA1A1A8)
-    static let ink3 = HaloColor.dynamicNS(light: 0xA1A1A6, dark: 0x6C6C72)
-    static let halo = HaloColor.dynamicNS(light: 0xFFB929, dark: 0xFFC94D)
-    static let selection = HaloColor.dynamicNS(light: 0xFFB929, lightAlpha: 0.24, dark: 0xFFC94D, darkAlpha: 0.22)
-    static let covered = HaloColor.dynamicNS(light: 0x23883F, dark: 0x5FD37E)
-    static let skipped = HaloColor.dynamicNS(light: 0xB86A00, dark: 0xFFA23A)
-    static let bullet = HaloColor.dynamicNS(light: 0x000000, lightAlpha: 0.28, dark: 0xFFFFFF, darkAlpha: 0.30)
+    // v3 tokens as NSColors.
+    static let ink = HaloColor.inkNS
+    static let ink2 = HaloColor.ink2NS
+    static let ink3 = HaloColor.ink3NS
+    /// Caret: plain ink. (v2's gold caret is gone.)
+    static let caret = HaloColor.inkNS
+    static let selection = HaloColor.selectedNS
+    /// The live paragraph mark: tally red, because it only exists while live.
+    static let live = HaloColor.tallyNS
+    static let bullet = HaloColor.ink3NS
 
-    static var bodyFont: NSFont { HaloType.nsManuscript(size) }
-    static var directionFont: NSFont { HaloType.nsManuscript(size, italic: true) }
+    static var bodyFont: NSFont { HaloFont.nsEditor }
+    /// Stage directions: same face, quieter ink. Never italic serif.
+    static var directionFont: NSFont { HaloFont.nsEditor }
 
     static func paragraph(_ mode: PromptMode, blank: Bool = false) -> NSParagraphStyle {
         let p = NSMutableParagraphStyle()
@@ -65,7 +67,7 @@ enum ManuscriptStyle {
     static func apply(to storage: NSTextStorage, mode: PromptMode) {
         let ns = storage.string as NSString
         var loc = 0
-        let blank: [NSAttributedString.Key: Any] = [.font: HaloType.nsManuscript(6), .foregroundColor: ink,
+        let blank: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 6), .foregroundColor: ink,
                                                     .paragraphStyle: paragraph(mode, blank: true)]
         let body = bodyAttributes(mode)
         let direction: [NSAttributedString.Key: Any] = [.font: directionFont, .foregroundColor: ink3,
@@ -176,13 +178,13 @@ final class ManuscriptTextView: NSTextView {
 
     // MARK: Caret
 
-    /// A gold caret, 2 pt wide, never shorter than a line of body text (blank lines are short on purpose).
+    /// An ink caret, 2 pt wide, never shorter than a line of body text (blank lines are short on purpose).
     override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
         var r = rect
         r.size.width = 2
         let minH = ManuscriptStyle.bodyFont.ascender - ManuscriptStyle.bodyFont.descender
         if r.height < minH { r.origin.y -= (minH - r.height) / 2; r.size.height = minH }
-        super.drawInsertionPoint(in: r, color: ManuscriptStyle.halo, turnedOn: flag)
+        super.drawInsertionPoint(in: r, color: ManuscriptStyle.caret, turnedOn: flag)
     }
 
     override func setNeedsDisplay(_ invalidRect: NSRect, avoidAdditionalLayout flag: Bool) {
@@ -203,8 +205,8 @@ final class ManuscriptTextView: NSTextView {
         let width = textContainer?.size.width ?? 500
         let p = NSMutableParagraphStyle(); p.lineSpacing = ManuscriptStyle.lineSpacing
         let line = mode == .script
-            ? "Start typing, or paste a script. Lines in [brackets] are notes to yourself. Halo won't wait for them."
-            : "One idea per line. Halo checks each one off as you cover it, in your own words."
+            ? "Start typing, or paste a script. Lines in [brackets] are notes to yourself."
+            : "One idea per line. Each one is checked off as you cover it."
         let s = NSAttributedString(string: line, attributes: [.font: ManuscriptStyle.bodyFont,
                                                               .foregroundColor: ManuscriptStyle.ink3, .paragraphStyle: p])
         let r = s.boundingRect(with: NSSize(width: width, height: 400), options: [.usesLineFragmentOrigin])
@@ -279,13 +281,14 @@ final class ManuscriptTextView: NSTextView {
         guard let p = liveParagraph ?? leftOffParagraph else { return }
         refreshParagraphs()
         guard let loc = paragraphStarts[p], let base = baseline(at: loc) else { return }
-        drawBar(midY: base - ManuscriptStyle.bodyFont.xHeight / 2 - 1)
+        drawBar(midY: base - ManuscriptStyle.bodyFont.xHeight / 2 - 1,
+                color: liveParagraph != nil ? ManuscriptStyle.live : ManuscriptStyle.ink3)
     }
 
-    /// The gold place bar: a short vertical caret in the margin (CueMark in Components).
-    private func drawBar(midY: CGFloat) {
-        let r = NSRect(x: columnLeft - 22, y: midY - 8.5, width: 3, height: 17)
-        ManuscriptStyle.halo.setFill()
+    /// The place bar: a short vertical caret in the margin. Red while live, ink3 for "you left off here".
+    private func drawBar(midY: CGFloat, color: NSColor) {
+        let r = NSRect(x: columnLeft - 20, y: midY - 8, width: 2.5, height: 16)
+        color.setFill()
         NSBezierPath(roundedRect: r, xRadius: 1.5, yRadius: 1.5).fill()
     }
 
@@ -303,12 +306,12 @@ final class ManuscriptTextView: NSTextView {
             let midY = base - ManuscriptStyle.bodyFont.xHeight / 2
             switch status {
             case .covered?:
-                drawSymbol("checkmark", color: ManuscriptStyle.covered, center: NSPoint(x: cx, y: midY))
+                drawSymbol("checkmark", color: ManuscriptStyle.ink, center: NSPoint(x: cx, y: midY))
             case .skipped?:
-                ManuscriptStyle.skipped.setFill()
+                ManuscriptStyle.ink3.setFill()
                 NSBezierPath(roundedRect: NSRect(x: cx - 4.5, y: midY - 1, width: 9, height: 2), xRadius: 1, yRadius: 1).fill()
             case .current?:
-                ManuscriptStyle.halo.setFill()
+                ManuscriptStyle.ink.setFill()
                 NSBezierPath(ovalIn: NSRect(x: cx - 4, y: midY - 4, width: 8, height: 8)).fill()
             default:
                 ManuscriptStyle.bullet.setFill()
@@ -350,6 +353,20 @@ final class ManuscriptTextView: NSTextView {
     }
 }
 
+/// Keeps the text view at least as tall as the visible area, so a short script hangs from the top (an
+/// unflipped clip view would otherwise pin a short document to the bottom).
+final class ManuscriptScrollView: NSScrollView {
+    override func tile() {
+        super.tile()
+        guard let tv = documentView as? NSTextView else { return }
+        let h = contentSize.height
+        if tv.minSize.height != h {
+            tv.minSize = NSSize(width: tv.minSize.width, height: h)
+            tv.sizeToFit()
+        }
+    }
+}
+
 /// Transparent strip left of the text column.
 final class MarginView: NSView {
     weak var owner: ManuscriptTextView?
@@ -372,7 +389,7 @@ struct ManuscriptEditor<Header: View>: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+        let scroll = ManuscriptScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -402,7 +419,7 @@ struct ManuscriptEditor<Header: View>: NSViewRepresentable {
         tv.isAutomaticDashSubstitutionEnabled = true
         tv.isAutomaticTextReplacementEnabled = true
         tv.smartInsertDeleteEnabled = true
-        tv.insertionPointColor = ManuscriptStyle.halo
+        tv.insertionPointColor = ManuscriptStyle.caret
         tv.selectedTextAttributes = [.backgroundColor: ManuscriptStyle.selection]
         tv.mode = mode
         tv.typingAttributes = ManuscriptStyle.bodyAttributes(mode)
