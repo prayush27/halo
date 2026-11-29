@@ -4,23 +4,22 @@ import Carbon.HIToolbox
 import SwiftUI
 import HaloCore
 
-// Onboarding (DESIGN-v2 §7.5). One 780×480 window, four short steps. The real prompter hangs from the top
-// centre of the window, exactly as it hangs from the notch, and is the illustration in every step:
-//   1  Intro       the gold word walks the first line on its own
-//   2  Microphone  permission in context, then a live dot meter from the real mic
-//   3  Try it      read the sample out loud; the gold word follows your voice (real speech engine + ScriptTracker)
-//   4  Hidden      the invisibility check runs inline; the prompter folds back into the notch and the ring lights
-// ⎋ skips at any time, ↩ takes the obvious next step, ⌘[ goes back, Space nudges in the steady-pace fallback.
+// Onboarding (DESIGN-v3 "Onboarding"). The onboarding is the interaction: a small window with the notch hanging
+// from its top edge. The notch grows and says "Say: Hello, Halo." Halo asks for the microphone right then (the
+// system prompt is the only dialog), listens with the real speech engine, and lights each word as it hears it.
+// Then the notch says "That's it." and hands off to Home. "Skip" lights the words without listening.
+// ⎋ closes at any time; ↩ skips (or, once it's done, opens Home straight away).
 
 @MainActor
 enum OnboardingWindow {
     private static var window: NSWindow?
     private static var model: OnboardingModel?
     private static var keyMonitor: Any?
+    private static var activeObserver: Any?
     private static let delegate = WindowDelegate()
     static let doneKey = "halo.onboarding.done"
     static var isDone: Bool { UserDefaults.standard.bool(forKey: doneKey) }
-    static let size = CGSize(width: 780, height: 480)
+    static let size = CGSize(width: 460, height: 232)
 
     static func show() {
         if window == nil {
@@ -40,14 +39,14 @@ enum OnboardingWindow {
     /// Shared with the snapshot renderer so pictures match the real window exactly.
     static func makeWindow<V: View>(rootView: V) -> NSWindow {
         let w = NSWindow(contentRect: NSRect(origin: .zero, size: size),
-                         styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+                         styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         w.titlebarAppearsTransparent = true
+        w.titlebarSeparatorStyle = .none
         w.titleVisibility = .hidden
-        w.title = "Halo"
+        w.title = "Welcome to Halo"
         w.isMovableByWindowBackground = true
         w.isReleasedWhenClosed = false
-        w.backgroundColor = HaloColor.canvasNS
-        w.standardWindowButton(.zoomButton)?.isEnabled = false
+        w.backgroundColor = HaloColor.windowNS
         w.haloSetContent(rootView, size: size)
         w.center()
         return w
@@ -57,38 +56,52 @@ enum OnboardingWindow {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
             guard let w = window, e.window === w, let m = model else { return e }
-            let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
             switch Int(e.keyCode) {
-            case kVK_Escape: m.skip(); return nil
+            case kVK_Escape: finish(); return nil
             case kVK_Return, kVK_ANSI_KeypadEnter: m.primary(); return nil
-            case kVK_Space where mods.isEmpty: m.nudge(); return nil
-            case kVK_ANSI_LeftBracket where mods.contains(.command): m.back(); return nil
             default: return e
             }
         }
+        // Back from System Settings with the microphone turned on: start listening without another click.
+        activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
+                                                                object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { model?.retryIfAllowed() }
+        }
     }
 
+    /// Done (or skipped, or ⎋): the notch folds back up, the window goes, Home takes over.
     static func finish() {
+        guard let w = window else { return }
         UserDefaults.standard.set(true, forKey: doneKey)
         teardown()
-        window?.close()
-        (NSApp.delegate as? AppDelegate)?.showEditor()
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = HaloMotion.reduceMotion ? 0 : 0.18
+            w.animator().alphaValue = 0
+        }, completionHandler: {
+            MainActor.assumeIsolated {
+                w.orderOut(nil)
+                w.contentView = nil
+                (NSApp.delegate as? AppDelegate)?.showEditor()
+            }
+        })
     }
 
     fileprivate static func teardown() {
         model?.stopAudio()
+        model?.onFinish = nil
         if let k = keyMonitor { NSEvent.removeMonitor(k); keyMonitor = nil }
+        if let o = activeObserver { NotificationCenter.default.removeObserver(o); activeObserver = nil }
         model = nil
-        window?.contentView = nil
         window = nil
     }
 
     private final class WindowDelegate: NSObject, NSWindowDelegate {
         func windowWillClose(_ notification: Notification) {
             MainActor.assumeIsolated {
-                guard OnboardingWindow.window != nil else { return }
+                guard let w = OnboardingWindow.window else { return }
                 UserDefaults.standard.set(true, forKey: OnboardingWindow.doneKey)
                 OnboardingWindow.teardown()
+                w.contentView = nil
             }
         }
     }
@@ -98,291 +111,219 @@ enum OnboardingWindow {
 
 @MainActor
 final class OnboardingModel: ObservableObject {
-    enum Step: Int, CaseIterable {
-        case intro, microphone, tryIt, hidden
+    enum Phase: Equatable {
+        /// The notch before it grows.
+        case closed
+        /// "Say: Hello, Halo."
+        case say
+        /// "That's it."
+        case done
     }
+
+    /// How Halo is (or isn't) hearing you.
     enum Ear: Equatable {
-        /// Mic not asked yet.
         case idle
-        /// Waiting for the system prompt.
+        /// The system microphone prompt is up.
         case asking
-        /// Meter running from the mic.
-        case metering
-        /// Speech engine starting (first run may download the on-device model).
+        /// The speech engine is starting (the first run may fetch the on-device model).
         case warming
-        /// Speech engine following you.
-        case following
-        /// No mic or no speech: steady pace + Space.
-        case steady(reason: String)
-        case denied
-    }
-    enum Check: Equatable {
-        /// Not run: Screen Recording permission hasn't been given yet, so we ask before running.
-        case notRun
-        case running
-        case done(InvisibilityResult.Verdict, hideOn: Bool)
+        case listening
+        /// Voice follow can't run here; the words light at a steady pace instead.
+        case steady
+        /// Halo can't listen until something changes in System Settings.
+        case blocked(Block)
     }
 
-    /// The sample you read in step 3. One line per paragraph so each is its own block on the prompter.
-    static let lines = ["Thanks for having me tonight.",
-                        "I'm reading this, and you'd never know.",
-                        "Halo keeps my place while I look at you."]
-    static let script = lines.joined(separator: "\n\n")
+    enum Block: Equatable {
+        case microphone, speech, noMicrophone, microphoneFailed
+        var line: String {
+            switch self {
+            case .microphone: "The microphone is off for Halo in System Settings."
+            case .speech: "Speech recognition is off for Halo in System Settings."
+            case .noMicrophone: "No microphone found. Plug one in and try again."
+            case .microphoneFailed: "The microphone didn't start. Check the input in Sound settings."
+            }
+        }
+        /// The one thing to do about it.
+        var action: String {
+            switch self {
+            case .microphone, .speech: "Open System Settings"
+            case .noMicrophone, .microphoneFailed: "Try again"
+            }
+        }
+        var error: SpeechEngineError {
+            switch self {
+            case .microphone: .microphoneDenied
+            case .speech: .speechRecognitionDenied
+            case .noMicrophone: .noMicrophone
+            case .microphoneFailed: .microphoneFailed("")
+            }
+        }
+    }
 
-    @Published var step: Step = .intro
-    @Published var forward = true
-    @Published var dropped = false
-    @Published var expanded = true
+    /// What you say. "Say:" sits in front, quieter; these are the words that light.
+    static let phrase = ["Hello,", "Halo."]
+    static let prompt = "Say:"
+    static let reply = ["That's", "it."]
+
+    @Published var phase: Phase = .closed
     @Published var ear: Ear = .idle
+    /// How many words of `phrase` are lit.
+    @Published var lit = 0
     @Published var level: Float = 0
-    @Published var levelOK = false
-    @Published var position = 0
-    @Published var elapsed: TimeInterval = 0
+    /// Speech engine trouble while listening, in its own words.
     @Published var status: String?
-    @Published var check: Check = .notRun
+    /// The engine has been warming up long enough to say so.
+    @Published var slowStart = false
 
-    let words: [ScriptWord] = TextNormalizer.tokenize(OnboardingModel.script)
     var onFinish: (() -> Void)?
 
     private let live: Bool
-    private var tracker = ScriptTracker(script: OnboardingModel.script)
-    private var capture: MicrophoneCapture?
+    private var tracker = ScriptTracker(script: OnboardingModel.phrase.joined(separator: " "))
     private var engine: SpeechEngine?
     private var timers: [Timer] = []
-    private var aboveSince: Date?
     private var began = false
-    private var advancing = false
+    private var attempt = 0
 
     init(live: Bool) { self.live = live }
 
-    var micName: String { AVCaptureDevice.default(for: .audio)?.localizedName ?? "Default microphone" }
-
-    /// Index of the last word of each line.
-    var lineEnds: [Int] {
-        var ends: [Int] = []
-        for (i, w) in words.enumerated() where i + 1 == words.count || words[i + 1].paragraph != w.paragraph { ends.append(i) }
-        return ends
-    }
-    var linesDone: Int { lineEnds.filter { position > $0 }.count }
-    var finishedReading: Bool { position >= words.count }
+    var allLit: Bool { lit >= Self.phrase.count }
 
     // MARK: Flow
 
     func begin() {
         guard live, !began else { return }
         began = true
-        if HaloMotion.reduceMotion { dropped = true }
-        else { after(0.3) { withAnimation(HaloMotion.settle) { self.dropped = true } } }
-        // Let the gold word walk the first line once, so the prompter is visibly alive.
-        after(1.2) { self.walkFirstLine() }
+        after(0.25) { withAnimation(HaloMotion.notch) { self.phase = .say } }
+        // Ask for the microphone once the words are there to read, so the prompt has its reason on screen.
+        after(0.95) { self.listen() }
     }
 
-    private func walkFirstLine() {
-        guard step == .intro else { return }
-        let end = lineEnds.first ?? 0
-        guard position <= end else { return }
-        position += 1
-        if position <= end { after(0.42) { self.walkFirstLine() } }
-    }
-
-    func go(_ s: Step) {
-        guard s != step else { return }
-        forward = s.rawValue > step.rawValue
-        let leaving = step
-        withAnimation(HaloMotion.respecting(HaloMotion.stage) ?? .easeOut(duration: 0.15)) { step = s }
-        exit(leaving)
-        enter(s)
-    }
-
-    private func exit(_ s: Step) {
-        switch s {
-        case .microphone: stopCapture()
-        case .tryIt: stopEngine(); timers.forEach { $0.invalidate() }; timers = []
-        case .hidden: withAnimation(HaloMotion.respecting(HaloMotion.settle)) { expanded = true }
-        default: break
-        }
-    }
-
-    private func enter(_ s: Step) {
-        switch s {
-        case .intro:
-            position = 0
-        case .microphone:
-            position = 0; levelOK = false; aboveSince = nil
-            let st = AVCaptureDevice.authorizationStatus(for: .audio)
-            if st == .authorized { startCapture() } else if st == .denied || st == .restricted { ear = .denied } else { ear = .idle }
-        case .tryIt:
-            tracker = ScriptTracker(script: Self.script)
-            position = 0; advancing = false; elapsed = 0
-            startFollowing()
-            startClock()
-        case .hidden:
-            withAnimation(HaloMotion.respecting(HaloMotion.settle)) { expanded = false }
-            if live, InvisibilityCheck.hasPermission { runCheck() }
-        }
-    }
-
-    /// ↩: the obvious next step.
+    /// ↩: skip, or once it's done, straight to Home.
     func primary() {
-        switch step {
-        case .intro: go(.microphone)
-        case .microphone:
-            switch ear {
-            case .idle: askForMic()
-            case .asking: break
-            case .denied: steadyInstead()
-            default: go(.tryIt)
-            }
-        case .tryIt: go(.hidden)
-        case .hidden: if check != .running { onFinish?() }
-        }
+        if allLit { onFinish?() } else { skip() }
     }
 
-    func back() {
-        guard let prev = Step(rawValue: step.rawValue - 1) else { return }
-        go(prev)
-    }
-
+    /// "Skip": the words light without listening, then the same ending.
     func skip() {
+        guard !allLit else { return }
         stopAudio()
-        onFinish?()
+        withAnimation(HaloMotion.ui) { ear = .idle }
+        if phase == .closed { withAnimation(HaloMotion.notch) { phase = .say } }
+        lightRest(every: 0.16)
     }
 
-    /// Space in the steady-pace fallback: one word forward.
-    func nudge() {
-        guard step == .tryIt, case .steady = ear else { return }
-        advance(to: position + 1)
+    /// The app came back to the front (maybe from System Settings): listen if it's allowed now.
+    func retryIfAllowed() {
+        guard case .blocked(let b) = ear, b == .microphone || b == .speech else { return }
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
+        listen()
     }
 
-    // MARK: 2: Microphone
+    /// The button under a blocked line: System Settings for a permission, another go for hardware.
+    func resolve() {
+        guard case .blocked(let b) = ear else { return }
+        switch b {
+        case .microphone, .speech: SpeechPermissions.openSettings(for: b.error)
+        case .noMicrophone, .microphoneFailed: listen()
+        }
+    }
 
-    func askForMic() {
-        ear = .asking
-        AVCaptureDevice.requestAccess(for: .audio) { ok in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard self.step == .microphone else { return }
-                    if ok { self.startCapture() } else { self.ear = .denied }
-                }
+    // MARK: Listening
+
+    func listen() {
+        guard live, phase == .say, !allLit else { return }
+        stopEngine()
+        status = nil
+        attempt += 1
+        let mine = attempt
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .denied, .restricted: block(.microphone); return
+        case .notDetermined: ear = .asking
+        default: ear = .warming
+        }
+        Task { @MainActor in
+            do { try await SpeechPermissions.ensureMicrophone() } catch {
+                guard mine == self.attempt else { return }
+                self.block(.microphone); return
             }
+            guard mine == self.attempt, self.phase == .say else { return }
+            self.startEngine(mine)
         }
     }
 
-    /// Carry on without the mic: Halo scrolls at a steady pace.
-    func steadyInstead() {
-        AppModel.shared.settings.followMode = .autoScroll
-        ear = .steady(reason: "Without the microphone, Halo scrolls at a steady pace. Press Space to move it along.")
-        go(.tryIt)
-    }
-
-    private func startCapture() {
-        guard live, capture == nil else { return }
-        let cap = MicrophoneCapture()
-        let meter = LevelMeter()
-        do {
-            try cap.start(buffers: { [weak self] buffer in
-                guard let l = meter.process(buffer) else { return }
-                Task { @MainActor in self?.heard(l) }
-            }, events: { [weak self] event in
-                Task { @MainActor in
-                    if case .unavailable(let s) = event { self?.status = s }
-                    if case .status(let s) = event { self?.status = s.isEmpty ? nil : s }
-                }
-            })
-            capture = cap
-            ear = .metering
-        } catch {
-            status = "The microphone stopped working. Plug it back in, or pick another input in System Settings › Sound."
-            ear = .denied
-        }
-    }
-
-    private func heard(_ l: Float) {
-        level = l
-        guard step == .microphone, !levelOK else { return }
-        if l >= 0.3 {
-            if aboveSince == nil { aboveSince = Date() }
-            if let t = aboveSince, Date().timeIntervalSince(t) >= 0.5 {
-                withAnimation(HaloMotion.respecting(HaloMotion.snap)) { levelOK = true }
-                after(1.2) { if self.step == .microphone { self.go(.tryIt) } }
-            }
-        } else {
-            aboveSince = nil
-        }
-    }
-
-    private func stopCapture() {
-        capture?.stop(); capture = nil
-        level = 0
-    }
-
-    // MARK: 3: Try it
-
-    private func startFollowing() {
-        if case .steady = ear { startSteady(); return }
-        guard live else { return }
-        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
-            ear = .steady(reason: "Without the microphone, Halo scrolls at a steady pace. Press Space to move it along.")
-            startSteady(); return
-        }
-        ear = .warming
+    private func startEngine(_ mine: Int) {
+        withAnimation(HaloMotion.ui) { ear = .warming }
+        slowStart = false
+        after(1.6) { if self.ear == .warming, mine == self.attempt { withAnimation(HaloMotion.ui) { self.slowStart = true } } }
+        tracker = ScriptTracker(script: Self.phrase.joined(separator: " "))
         let e = SpeechEngineFactory.make()
         e.onTranscript = { [weak self] u in
-            guard let self, self.step == .tryIt else { return }
-            if self.ear != .following { self.ear = .following }
-            self.advance(to: self.tracker.ingest(u))
+            guard let self, self.phase == .say else { return }
+            if self.ear == .warming { withAnimation(HaloMotion.ui) { self.ear = .listening } }
+            // Forgiving on purpose: this is a hello, not a test. Any word you say lights the next one.
+            let heard = u.text.split(whereSeparator: \.isWhitespace).count
+            self.light(upTo: max(self.tracker.ingest(u), min(heard, Self.phrase.count)))
         }
         e.onLevel = { [weak self] l in
             guard let self else { return }
             self.level = l
-            if self.ear == .warming { self.ear = .following }
+            if self.ear == .warming { withAnimation(HaloMotion.ui) { self.ear = .listening } }
         }
         e.onError = { [weak self] msg in self?.status = msg.isEmpty ? nil : msg }
         e.setVocabulary(["Halo"])
         engine = e
-        Task {
+        Task { @MainActor in
             do { try await e.start(localeIdentifier: AppModel.shared.settings.localeIdentifier) }
             catch {
-                guard self.step == .tryIt else { return }
+                guard mine == self.attempt, self.phase == .say else { return }
                 self.stopEngine()
-                self.status = nil
-                self.ear = .steady(reason: "Voice follow isn't available on this Mac yet, so Halo scrolls at a steady pace. Press Space to move it along.")
-                self.startSteady()
+                switch error as? SpeechEngineError {
+                case .microphoneDenied: self.block(.microphone)
+                case .speechRecognitionDenied: self.block(.speech)
+                case .noMicrophone: self.block(.noMicrophone)
+                case .microphoneFailed: self.block(.microphoneFailed)
+                default: self.steady()
+                }
             }
         }
     }
 
-    private func startSteady() {
-        guard live else { return }
-        let t = Timer.scheduledTimer(withTimeInterval: 60.0 / 120.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { guard let self else { return }; self.advance(to: self.position + 1) }
-        }
-        // A beat before it starts rolling.
-        t.fireDate = Date().addingTimeInterval(1.2)
-        timers.append(t)
+    private func block(_ b: Block) {
+        stopEngine()
+        withAnimation(HaloMotion.ui) { ear = .blocked(b) }
     }
 
-    private func startClock() {
-        guard live else { return }
-        let start = Date()
-        let t = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.step == .tryIt, !self.finishedReading else { return }
-                self.elapsed = Date().timeIntervalSince(start)
-            }
-        }
-        timers.append(t)
+    /// No voice follow on this Mac (no on-device model for the language, or the recognizer failed): show what
+    /// steady pace looks like instead, and carry on.
+    private func steady() {
+        AppModel.shared.settings.followMode = .autoScroll
+        withAnimation(HaloMotion.ui) { ear = .steady }
+        after(0.9) { self.lightRest(every: 0.45) }
     }
 
-    private func advance(to p: Int) {
-        let clamped = min(words.count, max(position, p))
-        guard clamped != position else { return }
-        withAnimation(HaloMotion.respecting(HaloMotion.snap)) { position = clamped }
-        tracker.moveTo(clamped)
-        if clamped >= words.count, !advancing {
-            advancing = true
-            after(1.6) { if self.step == .tryIt { self.go(.hidden) } }
+    private func lightRest(every interval: TimeInterval) {
+        guard !allLit else { return }
+        guard live else { lit = Self.phrase.count; return }
+        light(upTo: lit + 1)
+        after(interval) { self.lightRest(every: interval) }
+    }
+
+    private func light(upTo n: Int) {
+        let target = min(Self.phrase.count, n)
+        guard target > lit else { return }
+        lit = target
+        HaloHaptics.levelChange()
+        guard allLit else { return }
+        stopEngine()
+        // A beat on the lit words, then the reply.
+        after(0.75) {
+            HaloSound.play(.select)
+            withAnimation(HaloMotion.notch) { self.phase = .done }
         }
+        // Then it folds back into the notch and Home takes over.
+        after(2.1) { withAnimation(NotchMotion.retract) { self.phase = .closed } }
+        after(2.45) { self.onFinish?() }
     }
 
     private func stopEngine() {
@@ -391,33 +332,16 @@ final class OnboardingModel: ObservableObject {
     }
 
     func stopAudio() {
-        stopCapture(); stopEngine()
+        attempt += 1
+        stopEngine()
         timers.forEach { $0.invalidate() }; timers = []
-    }
-
-    // MARK: 4: Hidden from screen share
-
-    func runCheck() {
-        guard live, check != .running else { return }
-        check = .running
-        Task { @MainActor in
-            let r = await InvisibilityCheck.run()
-            InvisibilityResultStore.shared.last = r
-            guard self.step == .hidden else { return }
-            withAnimation(HaloMotion.respecting(HaloMotion.snap)) { self.check = .done(r.verdict, hideOn: r.hideSettingOn) }
-        }
-    }
-
-    /// "Fix it": hiding was off. Turn it on and check again.
-    func fixAndRecheck() {
-        AppModel.shared.settings.hideFromScreenShare = true
-        check = .notRun
-        runCheck()
     }
 
     private func after(_ s: TimeInterval, _ f: @escaping @MainActor () -> Void) {
         guard live else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + s) { MainActor.assumeIsolated { f() } }
+        let t = Timer(timeInterval: s, repeats: false) { _ in MainActor.assumeIsolated { f() } }
+        RunLoop.main.add(t, forMode: .common)
+        timers.append(t)
     }
 }
 
@@ -428,236 +352,216 @@ struct OnboardingView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            HaloColor.canvas.ignoresSafeArea()
-            prompter
-            VStack(alignment: .leading, spacing: 0) {
+            HaloColor.window.ignoresSafeArea()
+            VStack(spacing: 0) {
+                OnboardingNotch(model: model)
+                below
+                    .padding(.top, 22)
+                    .frame(maxWidth: 400)
                 Spacer(minLength: 0)
-                ZStack(alignment: .bottomLeading) {
-                    copy.id(model.step).transition(stepTransition)
-                }
-                .frame(maxWidth: .infinity, alignment: .bottomLeading)
-                buttons.padding(.top, 30)
             }
-            .padding(.horizontal, 48).padding(.bottom, 36)
+            skip
         }
         .frame(width: OnboardingWindow.size.width, height: OnboardingWindow.size.height)
     }
 
-    private var stepTransition: AnyTransition {
-        if HaloMotion.reduceMotion { return .opacity }
-        let d: CGFloat = model.forward ? 18 : -18
-        return .asymmetric(insertion: .offset(x: d).combined(with: .opacity),
-                           removal: .offset(x: -d).combined(with: .opacity))
-    }
-
-    // MARK: Prompter (hangs from the top edge, like the real one)
-
-    private static let notch = CGSize(width: 150, height: 26)
-
-    private var prompterSettings: HaloSettings {
-        var s = AppModel.shared.settings
-        s.width = 560; s.fontSize = 25; s.visibleLines = 2
-        s.showTimer = model.step == .tryIt
-        s.backgroundOpacity = 1; s.mirror = false
-        return s
-    }
-
-    private var followMode: FollowMode {
-        if case .steady = model.ear { return .autoScroll }
-        return .voice
-    }
-
-    private var prompter: some View {
-        let metrics = PrompterMetrics(settings: prompterSettings, notch: Self.notch, floating: false)
-        let content = PrompterContent(mode: .script, body: OnboardingModel.script, words: model.words,
-                                      position: model.position, speaking: model.level > 0.08, level: model.level,
-                                      elapsed: model.elapsed, followMode: followMode)
-        let lit: Bool = { if case .done(.hidden, _) = model.check { return true }; return false }()
-        return PrompterSurface(content: content, metrics: metrics, expanded: model.expanded)
-            .frame(width: metrics.panelSize.width, height: metrics.panelSize.height, alignment: .top)
-            .overlay(alignment: .top) {
-                // Folded back into the notch (step 4), the notch carries the ring. It lights when Halo is hidden.
-                HaloRing(lit: lit, size: 12, lineWidth: 1.8, idle: .white.opacity(0.55))
-                    .padding(.top, (Self.notch.height - 12) / 2)
-                    .opacity(model.expanded ? 0 : 1)
-                    .animation(model.expanded ? .easeOut(duration: 0.1) : HaloMotion.ignite.delay(0.25), value: model.expanded)
-                    .animation(lit ? HaloMotion.ignite : HaloMotion.cool, value: lit)
-            }
-            .offset(y: model.dropped ? 0 : -metrics.panelSize.height - 4)
-            .allowsHitTesting(false)
-            .accessibilityLabel("Prompter preview")
-    }
-
-    // MARK: Copy
-
-    private struct Copy {
-        var title: String
-        var body: String
-        var symbol: (name: String, color: Color)? = nil
-    }
-
-    private var current: Copy {
-        switch model.step {
-        case .intro:
-            return Copy(title: "Your script, right under the camera.",
-                        body: "Halo follows your voice word by word, so your eyes stay on the lens. Nobody watching your screen share can see it.")
-        case .microphone:
-            switch model.ear {
-            case .denied:
-                return Copy(title: "The microphone is off.",
-                            body: model.status ?? "Turn it on in System Settings › Privacy & Security › Microphone. Or carry on, and Halo will scroll at a steady pace instead.")
-            case .idle, .asking:
-                return Copy(title: "Halo listens for your voice.",
-                            body: "That's how it keeps your place. Everything stays on this Mac. Nothing is recorded or sent.")
-            default:
-                return model.levelOK
-                    ? Copy(title: "We can hear you.", body: "Everything stays on this Mac. Nothing is recorded or sent.")
-                    : Copy(title: "Say something.", body: model.status ?? "Anything will do. Everything stays on this Mac. Nothing is recorded or sent.")
-            }
-        case .tryIt:
-            if model.finishedReading {
-                return Copy(title: "You just read without looking down.", body: "That's all there is to it. Halo does the same with your own scripts.")
-            }
-            switch model.ear {
-            case .steady(let reason): return Copy(title: "Read it out loud.", body: reason)
-            case .warming: return Copy(title: "Read it out loud.", body: "Getting ready to listen. The first time can take a moment.")
-            default: return Copy(title: "Read it out loud.", body: "The gold word is your place. Pause and it waits. Skip ahead and it catches up.")
-            }
-        case .hidden:
-            switch model.check {
-            case .notRun:
-                return Copy(title: "One last check.",
-                            body: "Halo stays out of Zoom, Meet and screen recordings. To prove it, it takes one test screenshot, which needs Screen Recording permission.")
-            case .running:
-                return Copy(title: "Checking screen share…", body: "Taking a screenshot the way Zoom does.")
-            case .done(.hidden, _):
-                return Copy(title: "Hidden from screen share.", body: "We took a screenshot the way Zoom does, and Halo wasn't in it.",
-                            symbol: ("eye.slash", HaloColor.covered))
-            case .done(.visible, let hideOn):
-                return Copy(title: "Visible in screen share.",
-                            body: hideOn ? "macOS let the prompter into a screenshot. Share one window instead of your whole screen."
-                                         : "Hiding is turned off, so the prompter shows up in screenshots.",
-                            symbol: ("eye", HaloColor.skipped))
-            case .done(.permissionNeeded, _):
-                return Copy(title: "Halo needs Screen Recording permission to check.",
-                            body: "Turn on Halo in System Settings › Privacy & Security › Screen & System Audio Recording. You can run the check again from Settings.")
-            case .done:
-                return Copy(title: "The check didn't finish.", body: "You can run it again any time from Settings › Privacy.")
-            }
-        }
-    }
-
-    private var copy: some View {
-        let c = current
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                if let s = c.symbol {
-                    Image(systemName: s.name).font(.system(size: 26, weight: .semibold)).foregroundStyle(s.color)
-                }
-                Text(c.title).haloText(.hero).foregroundStyle(HaloColor.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .id(c.title)
-                    .transition(.opacity)
-            }
-            .animation(HaloMotion.respecting(HaloMotion.snap), value: c.title)
-            Text(c.body)
-                .font(HaloType.sf(15)).foregroundStyle(HaloColor.inkSecondary).lineSpacing(3)
-                .frame(maxWidth: 540, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 10)
-            accessory.padding(.top, 16)
-        }
-    }
-
-    /// One quiet line under the copy: the live meter, the read-along count, the check in progress.
-    @ViewBuilder private var accessory: some View {
-        switch model.step {
-        case .microphone where model.ear == .metering || model.levelOK:
-            HStack(spacing: 14) {
-                HaloLevelMeter(level: model.level, segments: 18, segmentSize: CGSize(width: 6, height: 6))
-                StatusItem(symbol: "mic", text: model.micName, ok: model.levelOK)
-            }
-        case .tryIt where model.ear == .following || model.ear == .warming:
-            HStack(spacing: 14) {
-                HaloLevelMeter(level: model.level, segments: 10, segmentSize: CGSize(width: 5, height: 5))
-                Text("\(model.linesDone) of \(OnboardingModel.lines.count) lines")
-                    .font(HaloType.sf(12)).monospacedDigit().foregroundStyle(HaloColor.inkSecondary)
-                    .contentTransition(.numericText())
-            }
-        case .hidden where model.check == .running:
-            ProgressView().controlSize(.small)
-        default:
-            EmptyView()
-        }
-    }
-
-    // MARK: Buttons
-
-    private var buttons: some View {
-        HStack(spacing: 10) {
-            PageDots(count: OnboardingModel.Step.allCases.count, current: model.step.rawValue)
-            Spacer()
-            trailing
-        }
-    }
-
-    @ViewBuilder private var trailing: some View {
-        if model.step != .hidden {
-            Button("Skip") { model.skip() }.buttonStyle(.haloQuiet)
-                .accessibilityHint("Closes this and opens your scripts")
-        }
-        switch model.step {
-        case .intro:
-            Button("Set up the microphone") { model.primary() }.buttonStyle(.haloPrimary)
-        case .microphone:
-            switch model.ear {
-            case .idle, .asking:
-                Button("Allow the microphone") { model.primary() }.buttonStyle(.haloPrimary).disabled(model.ear == .asking)
-            case .denied:
-                Button("Open System Settings") {
-                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
-                }
-                .buttonStyle(.haloSecondary)
-                Button("Continue without it") { model.primary() }.buttonStyle(.haloPrimary)
-            default:
-                Button("Continue") { model.primary() }.buttonStyle(.haloPrimary)
-            }
-        case .tryIt:
-            Button("Continue") { model.primary() }.buttonStyle(.haloPrimary)
-        case .hidden:
-            switch model.check {
-            case .notRun:
-                Button("Run the check") { model.runCheck() }.buttonStyle(.haloSecondary)
-            case .done(.visible, false):
-                Button("Fix it") { model.fixAndRecheck() }.buttonStyle(.haloSecondary)
-            case .done(.permissionNeeded, _):
-                Button("Open System Settings") {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-                        NSWorkspace.shared.open(url)
+    /// One plain line under the notch, only when there's something to do about it.
+    @ViewBuilder private var below: some View {
+        ZStack(alignment: .top) {
+            if let line {
+                VStack(spacing: 10) {
+                    Text(line)
+                        .font(HaloFont.body)
+                        .foregroundStyle(HaloColor.ink2)
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if case .blocked(let b) = model.ear {
+                        Button(b.action) { model.resolve() }
+                            .buttonStyle(OnboardingTextButton(prominent: true))
                     }
                 }
-                .buttonStyle(.haloSecondary)
-            default:
-                EmptyView()
+                .id(line)
+                .transition(.haloRise)
             }
-            Button("Start writing") { model.primary() }.buttonStyle(.haloPrimary).disabled(model.check == .running)
+        }
+        .animation(HaloMotion.ui, value: line)
+    }
+
+    private var line: String? {
+        guard model.phase == .say, !model.allLit else { return nil }
+        switch model.ear {
+        case .blocked(let b): return b.line
+        case .steady: return "No voice follow on this Mac, so Halo moves at a steady pace."
+        case .warming where model.slowStart: return "Getting ready to listen. The first time takes a moment."
+        case .listening: return model.status
+        default: return nil
+        }
+    }
+
+    private var skip: some View {
+        VStack {
+            Spacer()
+            HStack {
+                Spacer()
+                Button("Skip") { model.skip() }
+                    .buttonStyle(OnboardingTextButton())
+                    .accessibilityHint("Shows the rest without listening, then opens your scripts")
+            }
+        }
+        .padding(.horizontal, 22).padding(.bottom, 18)
+        .opacity(model.phase == .done || model.allLit ? 0 : 1)
+        .animation(HaloMotion.ui, value: model.allLit)
+    }
+}
+
+// MARK: - The notch
+
+/// The notch at the top of the window. Closed it's the bare 200×34 replica; it opens just wide enough for its
+/// line. While Halo listens, its lower edge rides your voice by a few points.
+private struct OnboardingNotch: View {
+    @ObservedObject var model: OnboardingModel
+
+    static let textSize: CGFloat = 26
+    static let inset: CGFloat = 24
+    static let band = NotchMetrics.collapsed.height
+    static let bottom: CGFloat = 22
+
+    private var words: [String] {
+        switch model.phase {
+        case .closed: []
+        case .say: [OnboardingModel.prompt] + OnboardingModel.phrase
+        case .done: OnboardingModel.reply
+        }
+    }
+
+    private var listening: Bool { model.ear == .listening && model.phase == .say && !model.allLit }
+
+    var body: some View {
+        let size = Self.size(for: words, voice: listening ? CGFloat(min(1, model.level * 1.6)) : 0)
+        let shape = NotchShape(shoulder: NotchMetrics.shoulder, bottomRadius: NotchMetrics.radius(for: size.height))
+        ZStack(alignment: .top) {
+            shape.fill(HaloColor.glass)
+            ZStack {
+                if model.phase == .say {
+                    SayLine(lit: model.lit, dim: isBlocked)
+                        .transition(.haloRise)
+                } else if model.phase == .done {
+                    NotchWords(words: OnboardingModel.reply, brightness: { _ in .white })
+                        .transition(.haloRise)
+                }
+            }
+            .padding(.top, Self.band)
+        }
+        .frame(width: size.width, height: size.height, alignment: .top)
+        .clipShape(shape)
+        .overlay(shape.stroke(HaloColor.notchEdge, lineWidth: 1).mask(Rectangle().padding(.top, 2)))
+        .animation(HaloMotion.notch, value: words)
+        .animation(HaloMotion.ballistics, value: model.level)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var isBlocked: Bool { if case .blocked = model.ear { return true }; return false }
+
+    static func size(for words: [String], voice: CGFloat) -> CGSize {
+        guard !words.isEmpty else { return NotchMetrics.collapsed }
+        let w = PrompterText.naturalWidth(words, size: textSize) + 2
+        return CGSize(width: w + 2 * inset + 2 * NotchMetrics.shoulder,
+                      height: band + PrompterText.height(lines: 1, size: textSize) + bottom + 5 * voice)
+    }
+}
+
+/// "Say: Hello, Halo." "Say:" stays quiet; the phrase lights word by word.
+private struct SayLine: View {
+    var lit: Int
+    /// Halo can't listen right now: the phrase dims to the "already read" level.
+    var dim: Bool
+
+    var body: some View {
+        NotchWords(words: [OnboardingModel.prompt] + OnboardingModel.phrase) { i in
+            if i == 0 { return dim ? .read : .quiet }
+            if i - 1 < lit { return .lit }
+            return dim ? .read : .ahead
         }
     }
 }
 
-/// Where you are in the four steps: the current one is a short ink capsule.
-private struct PageDots: View {
-    var count: Int
-    var current: Int
+/// Words on the notch at prompter size, each at one of the notch's levels of white. A word that lights blooms
+/// briefly (white light, never colour), then settles to the steady 6 pt bloom.
+private struct NotchWords: View {
+    enum Level: Equatable { case quiet, read, ahead, lit, white }
+    var words: [String]
+    var brightness: (Int) -> Level
+
     var body: some View {
-        HStack(spacing: 6) {
-            ForEach(0..<count, id: \.self) { i in
-                Capsule().fill(i == current ? HaloColor.ink : HaloColor.hairlineStrong)
-                    .frame(width: i == current ? 16 : 6, height: 6)
+        HStack(spacing: 0) {
+            ForEach(Array(words.enumerated()), id: \.offset) { i, w in
+                LitWord(text: w + (i == words.count - 1 ? "" : " "), level: brightness(i))
             }
         }
-        .animation(HaloMotion.respecting(HaloMotion.snap), value: current)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Step \(current + 1) of \(count)")
+        .lineLimit(1)
+        .fixedSize()
+        .accessibilityElement()
+        .accessibilityLabel(words.joined(separator: " "))
+    }
+}
+
+private struct LitWord: View {
+    var text: String
+    var level: NotchWords.Level
+
+    var body: some View {
+        let on = level == .lit
+        let reduce = HaloMotion.reduceMotion
+        Text(text)
+            .font(HaloFont.prompter(OnboardingNotch.textSize))
+            .tracking(HaloFont.prompterTracking)
+            .foregroundStyle(color)
+            .animation(.easeOut(duration: 0.28), value: level)
+            .keyframeAnimator(initialValue: on ? 6.0 : 0.0, trigger: on) { view, r in
+                // The same two-shadow bloom as `haloBloom`, driven by the keyframes.
+                view.shadow(color: .white.opacity(r > 0.1 && !reduce ? 0.5 : 0), radius: r * 0.45)
+                    .shadow(color: .white.opacity(r > 0.1 && !reduce ? 0.28 : 0), radius: r)
+            } keyframes: { _ in
+                if on {
+                    CubicKeyframe(14, duration: 0.16)
+                    CubicKeyframe(6, duration: 0.5)
+                } else {
+                    LinearKeyframe(0, duration: 0.2)
+                }
+            }
+    }
+
+    private var color: Color {
+        switch level {
+        case .quiet: HaloColor.notchInk2
+        case .read: HaloColor.wordRead
+        case .ahead: HaloColor.wordAhead
+        case .lit, .white: HaloColor.wordNow
+        }
+    }
+}
+
+/// A plain text button: ink2 (or ink when it's the thing to do), a faint fill on hover. No pill, no border.
+private struct OnboardingTextButton: ButtonStyle {
+    var prominent = false
+    func makeBody(configuration: Configuration) -> some View { Label(configuration: configuration, prominent: prominent) }
+
+    private struct Label: View {
+        let configuration: Configuration
+        var prominent: Bool
+        @State private var hover = false
+        var body: some View {
+            configuration.label
+                .font(prominent ? HaloFont.bodyStrong : HaloFont.body)
+                .foregroundStyle(prominent ? HaloColor.ink : HaloColor.ink2)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(hover ? HaloColor.hover : .clear))
+                .opacity(configuration.isPressed ? 0.6 : 1)
+                .contentShape(Rectangle())
+                .onHover { hover = $0 }
+                .animation(HaloMotion.hover, value: hover)
+        }
     }
 }

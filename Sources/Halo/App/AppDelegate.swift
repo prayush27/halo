@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         Integrations.didLaunch()
         HaloLaunch.didFinishLaunching()
         EditorRenders.runIfRequested() // [Editor] --snapshot-editor=DIR renders the editor in light/dark states
+        HomeSnapshots.runIfRequested() // [Home] --snapshot-home=DIR renders Home in light/dark states
+        LaunchSnapshots.runIfRequested() // [Launch] --snapshot-launch=DIR renders launch frames
         DemoRecorder.runIfRequested() // --demo --record-demo=DIR renders the live prompter to frames for the README
     }
 

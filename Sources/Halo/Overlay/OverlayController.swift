@@ -28,6 +28,13 @@ enum DebugFlags {
     static let captureVisible = args.contains("--capture-visible")
     /// Pretend the screen has a MacBook notch (for developing on displays without one).
     static let fakeNotch = args.contains("--fake-notch")
+    /// The go-live count-in. Skipped for the simulated demo and the README recorder (the simulated speaker
+    /// starts at once) unless `--count-in` forces it; `--no-count-in` always skips it.
+    static let countIn: Bool = {
+        if args.contains("--no-count-in") { return false }
+        if args.contains("--count-in") { return true }
+        return !args.contains("--demo") && !CommandLine.arguments.contains { $0.hasPrefix("--record-demo=") }
+    }()
 }
 
 /// Geometry of the camera area on a screen.
@@ -65,12 +72,54 @@ struct CameraAnchor {
 @MainActor
 final class OverlayState: ObservableObject {
     static let shared = OverlayState()
-    /// Shape grown out of the notch (true) or tucked into it (false).
+    /// Shape grown out of the notch (true) or tucked into it (false). The target; `grow` is where it is.
     @Published var expanded = false
     @Published var metrics = PrompterMetrics(settings: .default, notch: .zero, floating: false)
     /// Drag-to-place mode.
     @Published var calibrating = false
     @Published var screenName = ""
+    /// Script text is on screen (false while the shape grows and counts in).
+    @Published var textShown = true
+    /// Count-in running: the shape is out, the tally isn't lit yet.
+    @Published var countingIn = false
+    /// Morph progress on the notch spring: 0 = tucked into the notch, 1 = the full prompter (overshoots ~3%).
+    @Published var grow: CGFloat = 0
+    /// End-summary chin progress (0 = none, 1 = open).
+    @Published var chin: CGFloat = 0
+    /// Extra depth pushed into the lower edge by a count-in tick (points).
+    @Published var pulse: CGFloat = 0
+    /// End summary ("3:42 · 138 wpm") shown in a short chin under the notch after the shape retracts.
+    @Published var summary: String?
+}
+
+/// A damped spring stepped by hand, so every frame of a notch morph is real view state (what you see on screen
+/// is what snapshots and the README recorder capture) and the spring is exactly the spec's.
+struct MorphSpring {
+    var value: Double = 0
+    var velocity: Double = 0
+    var target: Double = 0
+    var response: Double = 0.55
+    var damping: Double = 0.72
+
+    mutating func retarget(_ t: Double, response: Double, damping: Double) {
+        target = t
+        // Reduce Motion: a short, critically damped settle instead of a bounce.
+        if NotchMotion.reduceMotion { self.response = 0.2; self.damping = 1 } else { self.response = response; self.damping = damping }
+    }
+
+    mutating func step(_ dt: Double) {
+        let w = 2 * Double.pi / response, k = w * w, c = 2 * damping * w
+        var t = dt
+        while t > 0 {
+            let h = min(t, 1.0 / 480)
+            velocity += (-k * (value - target) - c * velocity) * h
+            value += velocity * h
+            t -= h
+        }
+        if settled { value = target; velocity = 0 }
+    }
+
+    var settled: Bool { abs(value - target) < 0.0008 * max(1, abs(target)) && abs(velocity) < 0.004 * max(1, abs(target)) }
 }
 
 @MainActor
@@ -80,9 +129,18 @@ final class OverlayController {
     private let panel = PrompterPanel()
     private var observers: [NSObjectProtocol] = []
     private var hideGeneration = 0
+    /// The panel is showing a live session (so hiding it ends one).
+    private var sessionShown = false
     /// Placement being dragged during calibration (committed on Done).
     private var draft: Placement?
     private var dragStart: (mouse: CGPoint, placement: Placement)?
+
+    // The morph springs and their clock.
+    private var grow = MorphSpring()
+    private var chin = MorphSpring()
+    private var pulse = MorphSpring()
+    private var clock: Timer?
+    private var lastTick: CFTimeInterval = 0
 
     let state = OverlayState.shared
 
@@ -101,26 +159,119 @@ final class OverlayController {
     var window: NSWindow { panel }
     var isVisible: Bool { panel.isVisible }
 
+    /// Grow out of the notch. For a live session: shape first (notch spring), then three haptic ticks that
+    /// each pulse the lower edge, then the text arrives (80 ms lag, rising). Calibration skips the count-in.
     func show() {
         hideGeneration += 1
+        let gen = hideGeneration
+        let live = AppModel.shared.isLive && !state.calibrating
+        sessionShown = live
         layout()
+        let countIn = live && DebugFlags.countIn
+        state.countingIn = countIn
+        state.textShown = !countIn
+        state.expanded = true
+        if state.summary != nil { state.summary = nil }
+        chin = MorphSpring()
         panel.orderFrontRegardless()
         if let v = panel.contentView { FrameProbe.shared.attach(to: v) }
-        // Grow out of the notch on the next frame so the collapsed state renders first.
-        DispatchQueue.main.async { [state] in
-            withAnimation(.spring(response: 0.52, dampingFraction: 0.76)) { state.expanded = true }
+        grow.retarget(1, response: 0.55, damping: 0.72)
+        startClock()
+        guard countIn else { return }
+        let first = 0.5
+        for i in 0..<NotchMotion.tickCount {
+            after(first + Double(i) * NotchMotion.tickInterval, gen) { $0.tick() }
+        }
+        after(first + Double(NotchMotion.tickCount - 1) * NotchMotion.tickInterval + 0.3, gen) { c in
+            c.state.countingIn = false; c.state.textShown = true
         }
     }
 
+    /// Run `body` after `delay` unless a later show/hide superseded generation `gen`.
+    private func after(_ delay: TimeInterval, _ gen: Int, _ body: @escaping @MainActor (OverlayController) -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.hideGeneration == gen else { return }
+                body(self)
+            }
+        }
+    }
+
+    /// One count-in tick: a trackpad detent and a push of the lower edge.
+    private func tick() {
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        guard !NotchMotion.reduceMotion else { return }
+        pulse.retarget(Double(NotchMotion.tickPulse), response: 0.14, damping: 0.8)
+        startClock()
+        after(0.09, hideGeneration) { c in
+            c.pulse.retarget(0, response: 0.3, damping: 0.5)
+            c.startClock()
+        }
+    }
+
+    /// Retract into the notch. After a live session, the notch then grows a short chin with the run time and
+    /// pace for a few seconds before it's gone.
     func hide() {
         if state.calibrating { return }
         hideGeneration += 1
         let gen = hideGeneration
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.95)) { state.expanded = false }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { [weak self] in
-            guard let self, self.hideGeneration == gen else { return }
-            self.panel.orderOut(nil)
+        let summary = sessionShown ? Self.summaryText() : nil
+        sessionShown = false
+        state.countingIn = false
+        state.expanded = false
+        grow.retarget(0, response: 0.42, damping: 0.86)
+        pulse.retarget(0, response: 0.3, damping: 1)
+        startClock()
+        guard let summary else {
+            after(0.42, gen) { $0.panel.orderOut(nil) }
+            return
         }
+        after(0.34, gen) { c in
+            c.state.summary = summary
+            c.chin.retarget(1, response: 0.55, damping: 0.72)
+            c.startClock()
+        }
+        after(0.34 + NotchMotion.summaryHold, gen) { c in
+            c.chin.retarget(0, response: 0.42, damping: 0.86)
+            c.startClock()
+        }
+        after(0.34 + NotchMotion.summaryHold + 0.5, gen) { c in
+            c.panel.orderOut(nil)
+            c.state.summary = nil
+        }
+    }
+
+    private func startClock() {
+        guard clock == nil else { return }
+        lastTick = CACurrentMediaTime()
+        let t = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stepClock() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        clock = t
+    }
+
+    private func stepClock() {
+        let now = CACurrentMediaTime()
+        let dt = min(0.05, max(0.001, now - lastTick))
+        lastTick = now
+        grow.step(dt); chin.step(dt); pulse.step(dt)
+        let g = CGFloat(grow.value), c = CGFloat(chin.value), p = CGFloat(pulse.value)
+        if state.grow != g { state.grow = g }
+        if state.chin != c { state.chin = c }
+        if state.pulse != p { state.pulse = p }
+        if grow.settled && chin.settled && pulse.settled { clock?.invalidate(); clock = nil }
+    }
+
+    /// "3:42 · 138 wpm" for the session that just ended (wpm only when the rehearsal recorder measured one).
+    static func summaryText() -> String? {
+        let model = AppModel.shared
+        guard model.elapsed >= 5 else { return nil }
+        let time = NotchType.clock(model.elapsed)
+        if let r = RehearsalRecorder.shared.lastReport, abs(r.date.timeIntervalSinceNow) < 3, r.averageWPM > 20 {
+            return "\(time) · \(Int(r.averageWPM.rounded())) wpm"
+        }
+        return time
     }
 
     /// Hidden from screen sharing / recording. macOS honors this for most capture paths, but Apple does not

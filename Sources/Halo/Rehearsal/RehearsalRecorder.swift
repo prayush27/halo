@@ -29,6 +29,58 @@ struct RehearsalReport: Equatable {
     var date = Date()
     /// Run time the script was estimated at (140 wpm), for "+0:19 over estimate".
     var estimatedDuration: TimeInterval?
+    /// Silences of `Timeline.pauseThreshold` or longer between words (not counting the end of the run).
+    var pauses: [Pause] = []
+    /// Fine pace for the report's strip: `Timeline.stripBars` values, smoothed wpm, 0 inside pauses.
+    var strip: [Double] = []
+    /// Script mode: roughly when each new paragraph began (seconds into the run).
+    var paragraphTimes: [Double] = []
+
+    struct Pause: Equatable {
+        var at: TimeInterval
+        var length: TimeInterval
+    }
+}
+
+/// Derived timing from the recorder's (time, words heard so far) samples: pauses and the fine pace strip.
+enum Timeline {
+    static let pauseThreshold: TimeInterval = 2
+    static let stripBars = 84
+
+    /// Running maximum of the word count, so recognizer revisions never read as negative speech.
+    static func monotone(_ samples: [(t: TimeInterval, n: Int)]) -> [(t: TimeInterval, n: Int)] {
+        var top = 0
+        return samples.sorted { $0.t < $1.t }.map { s in top = max(top, s.n); return (s.t, top) }
+    }
+
+    static func pauses(_ samples: [(t: TimeInterval, n: Int)]) -> [RehearsalReport.Pause] {
+        var out: [RehearsalReport.Pause] = []
+        var last: (t: TimeInterval, n: Int)?
+        for s in monotone(samples) where s.n > (last?.n ?? 0) {
+            if let l = last, s.t - l.t >= pauseThreshold { out.append(.init(at: l.t, length: s.t - l.t)) }
+            last = s
+        }
+        return out
+    }
+
+    /// Smoothed words per minute at evenly spaced points, zeroed inside pauses.
+    static func strip(_ samples: [(t: TimeInterval, n: Int)], duration: TimeInterval,
+                      pauses: [RehearsalReport.Pause]) -> [Double] {
+        let s = monotone(samples)
+        guard duration > 0, !s.isEmpty else { return [] }
+        func words(at t: TimeInterval) -> Double {
+            guard let i = s.lastIndex(where: { $0.t <= t }) else { return 0 }
+            return Double(s[i].n)
+        }
+        let half = max(1.5, min(4, duration / 8))
+        let step = duration / Double(stripBars)
+        return (0..<stripBars).map { b in
+            let t = (Double(b) + 0.5) * step
+            if pauses.contains(where: { t >= $0.at && t <= $0.at + $0.length }) { return 0 }
+            let a = max(0, t - half), z = min(duration, t + half)
+            return max(0, words(at: z) - words(at: a)) / max(1, z - a) * 60
+        }
+    }
 }
 
 /// Counts runs per script title. Only the counter is kept (UserDefaults); the stats aren't.
@@ -159,6 +211,8 @@ final class RehearsalRecorder: ObservableObject {
         var report = RehearsalReport(title: title, mode: mode, duration: duration, wordsSpoken: heard.count,
                                      averageWPM: Double(heard.count) / max(duration, 1) * 60,
                                      paceSeries: series, bucketSeconds: bucket, fillers: fillers)
+        report.pauses = Timeline.pauses(samples)
+        report.strip = Timeline.strip(samples, duration: duration, pauses: report.pauses)
         switch mode {
         case .script where !scriptWords.isEmpty:
             var bag: [String: Int] = [:]
@@ -168,6 +222,14 @@ final class RehearsalRecorder: ObservableObject {
             report.adherence = Double(matched) / Double(scriptWords.count)
             report.reached = Double(min(position, scriptWords.count)) / Double(scriptWords.count)
             report.estimatedDuration = Double(scriptWords.count) / 140 * 60
+            // Paragraph starts, placed where the heard word count reached them (scaled for skipped words).
+            let end = min(position, scriptWords.count)
+            let ratio = end > 0 ? Double(heard.count) / Double(end) : 1
+            let mono = Timeline.monotone(samples)
+            for i in 1..<max(1, end) where scriptWords[i].paragraph != scriptWords[i - 1].paragraph {
+                let target = Int((Double(i) * ratio).rounded())
+                if let s = mono.first(where: { $0.n >= target }) { report.paragraphTimes.append(s.t) }
+            }
         case .points where !points.isEmpty:
             report.pointsCovered = points.filter { $0.status == .covered }.count
             report.pointsSkipped = points.filter { $0.status == .skipped }.count

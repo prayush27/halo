@@ -20,7 +20,9 @@ enum FollowMode: String, Codable, CaseIterable, Identifiable {
 
 /// Typeface family for the prompter text.
 enum PrompterFontStyle: String, Codable, CaseIterable, Identifiable {
-    /// SF Pro Rounded: friendly, compact, the default.
+    /// SF Pro Display, medium weight: the default.
+    case standard
+    /// SF Pro Rounded: friendlier, slightly heavier.
     case rounded
     /// New York: bookish, good for long-form reading.
     case serif
@@ -29,6 +31,7 @@ enum PrompterFontStyle: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
+        case .standard: "Standard"
         case .rounded: "Rounded"
         case .serif: "Serif"
         case .legible: "Legible"
@@ -65,7 +68,7 @@ struct HaloSettings: Codable, Equatable {
     /// Pause tracking after this many seconds of silence (auto-scroll mode).
     var silenceHold: Double = 0.6
     /// Prompter typeface.
-    var fontStyle: PrompterFontStyle = .rounded
+    var fontStyle: PrompterFontStyle = .standard
     /// Show live words-per-minute pace hint in the prompter.
     var showPace = true
     /// Show the rehearsal report window when a session ends.

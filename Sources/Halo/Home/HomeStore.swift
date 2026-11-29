@@ -17,6 +17,8 @@ final class HomeStore: ObservableObject {
     @Published private(set) var docs: [ScriptDocument] = []
     @Published private(set) var isLive = false
     @Published private(set) var liveID: UUID?
+    /// `AppModel.selectedID`, mirrored so Home doesn't observe the whole model (it ticks while live).
+    @Published private(set) var selectedID: UUID?
     @Published private(set) var hideFromShare = true
     @Published private(set) var slideApp: SlideApp?
     @Published private(set) var micName: String?
@@ -38,6 +40,8 @@ final class HomeStore: ObservableObject {
             DispatchQueue.main.async { if !self.frozen { self.pullDocs() } }
             _ = d
         }.store(in: &cancellables)
+        selectedID = m.selectedID
+        m.$selectedID.removeDuplicates().sink { [weak self] id in self?.selectedID = id }.store(in: &cancellables)
         m.$isLive.removeDuplicates().sink { [weak self] v in
             self?.isLive = v
             DispatchQueue.main.async { self?.liveID = AppModel.shared.isLive ? AppModel.shared.liveDocument?.id : nil }

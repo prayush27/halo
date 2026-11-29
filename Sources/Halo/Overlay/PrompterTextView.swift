@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import SwiftUI
 import HaloCore
 
@@ -27,12 +28,13 @@ struct ScriptSurfaceConfig: Equatable {
 /// - **One clock.** A display link (≤120 Hz) steps a continuous reading head (`ReadingHead`: dead reckoning +
 ///   critically damped spring) and a scroll spring. Position updates only retarget; nothing restarts.
 /// - **Layout once.** The script is laid out with TextKit when it (or the width/font) changes. Each line is
-///   rasterized once per color variant (upcoming / spoken / current-gold) into a cached bitmap. A frame only
-///   composites a handful of cached line images at a sub-pixel offset — no text layout, no attribute churn,
-///   no glyph re-rasterization (so text doesn't shimmer as it moves).
-/// - **Everything is a function of the head.** The highlight pill interpolates between word rects (sliding and
-///   resizing; crossfading across a line wrap), the spoken/unspoken boundary is a ~1.5-word gradient that
-///   sweeps with the head, and the scroll offset follows a per-word piecewise-linear path.
+///   rasterized once per variant (ahead 62% / read 28% / read and blurred) into a cached bitmap, and the word
+///   being said once, full white with its bloom. A frame only composites a handful of cached images at a
+///   sub-pixel offset — no text layout, no attribute churn, no glyph re-rasterization (so text doesn't shimmer).
+/// - **Luminance only.** No box, no underline, no colour (DESIGN-v3). The read/ahead boundary is a ~1.5-word
+///   gradient that sweeps with the head, the current word crossfades to full white with a soft bloom as the
+///   head reaches it, and lines leaving the top blur (0→4 pt) as they fade.
+/// - **Everything is a function of the head**, including the scroll offset (a per-word piecewise-linear path).
 final class PrompterTextView: NSView {
     typealias T = PrompterTuning
 
@@ -43,6 +45,18 @@ final class PrompterTextView: NSView {
     var live = false
     /// Voice-follow is active (live, not paused): dead reckoning may glide ahead between confirmations.
     var following = false { didSet { if following != oldValue { startLink() } } }
+    /// Text is on screen. Turning it on brings the lines in 80 ms later, rising 5 pt as they fade in.
+    var revealed = true {
+        didSet {
+            guard revealed != oldValue else { return }
+            revealStart = revealed ? CACurrentMediaTime() + NotchMotion.contentLag : .infinity
+            if !revealed { reveal = 0 }
+            needsDisplay = true
+            startLink()
+        }
+    }
+    private var revealStart: CFTimeInterval = -.infinity
+    private var reveal: CGFloat = 1
 
     private let storage = NSTextStorage()
     private let lm = NSLayoutManager()
@@ -78,21 +92,25 @@ final class PrompterTextView: NSView {
     private var link: CADisplayLink?
     private var lastFrame: CFTimeInterval = 0
     private var needsSnap = true
-    private var drawn: (head: Double, scroll: Double, alpha: CGFloat) = (-1, -1, -1)
+    private var drawn: (head: Double, scroll: Double, alpha: CGFloat, reveal: CGFloat) = (-1, -1, -1, -1)
     private var scrollAccum: CGFloat = 0
 
-    // Raster cache: one bitmap per (line, variant).
-    private enum Variant: Int { case upcoming = 0, spoken = 1, gold = 2 }
+    // Raster cache: one bitmap per (line, variant), plus one per current word (white + bloom).
+    private enum Variant: Int { case upcoming = 0, spoken = 1, blurred = 2 }
     private var cache: [Int: CGImage] = [:]
+    private var nowCache: [Int: CGImage] = [:]
     private var cacheScale: CGFloat = 0
-    private static let pad: CGFloat = 6
+    /// Vertical room around each line for the bloom and the blur.
+    private static let pad: CGFloat = 12
     private static let rampDown = makeRamp(descending: true)
     private static let rampUp = makeRamp(descending: false)
+    private static let blurRadius: CGFloat = 4
 
-    private let upcomingColor = NSColor(white: 1, alpha: 0.96)
-    private let spokenColor = NSColor(white: 1, alpha: 0.30)
-    private let currentColor = NSColor(srgbRed: 1.0, green: 0.84, blue: 0.52, alpha: 1)
-    private let directionColor = NSColor(white: 1, alpha: 0.42)
+    private let upcomingColor = NotchInk.wordAheadNS
+    private let spokenColor = NotchInk.wordReadNS
+    private let currentColor = NotchInk.wordNowNS
+    private let directionColor = NotchInk.directionNS
+    private let reduceMotion = NotchMotion.reduceMotion
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -178,7 +196,7 @@ final class PrompterTextView: NSView {
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        cache.removeAll()
+        cache.removeAll(); nowCache.removeAll()
         needsDisplay = true
     }
 
@@ -228,11 +246,8 @@ final class PrompterTextView: NSView {
                 let d = NSMutableParagraphStyle()
                 d.minimumLineHeight = c.lineAdvance * 0.78; d.maximumLineHeight = c.lineAdvance * 0.78
                 d.lineBreakMode = .byWordWrapping
-                let dfont = c.style.nsItalicFont(size: dsize)
-                attr.addAttributes([.paragraphStyle: d, .font: dfont, .foregroundColor: self.directionColor,
-                                    .kern: 0.2,
-                                    // SF Rounded has no italic face: slant it synthetically when needed.
-                                    .obliqueness: dfont.fontDescriptor.symbolicTraits.contains(.italic) ? 0 : 0.16],
+                let dfont = c.style.nsFont(size: dsize)
+                attr.addAttributes([.paragraphStyle: d, .font: dfont, .foregroundColor: self.directionColor, .kern: 0.1],
                                    range: enclosing)
             }
         }
@@ -240,7 +255,7 @@ final class PrompterTextView: NSView {
         container.size = NSSize(width: max(1, bounds.width), height: .greatestFiniteMagnitude)
         lm.ensureLayout(for: container)
         buildGeometry(font: font)
-        cache.removeAll()
+        cache.removeAll(); nowCache.removeAll()
         if head.count != ranges.count { needsSnap = true }
         needsDisplay = true
     }
@@ -317,31 +332,21 @@ final class PrompterTextView: NSView {
         return i + 1 < wordSweep.count ? wordSweep[i] + (wordSweep[i + 1] - wordSweep[i]) * f : wordSweep[i]
     }
 
-    /// The highlight pill(s) for head `h`: one sliding pill within a line, two crossfading across a wrap.
-    private func pills(_ h: Double) -> [(rect: CGRect, line: Int, alpha: CGFloat)] {
-        let n = wordPill.count
-        guard n > 0, h < Double(n) else { return [] }
-        let i = max(0, Int(h)), f = Self.hop(CGFloat(h - Double(i)))
-        let a = wordPill[i]
-        guard i + 1 < n else { return [(a, wordLine[i], 1 - f)] }
-        let b = wordPill[i + 1]
-        if wordLine[i] == wordLine[i + 1] {
-            let r = CGRect(x: a.minX + (b.minX - a.minX) * f, y: a.minY + (b.minY - a.minY) * f,
-                           width: a.width + (b.width - a.width) * f, height: a.height + (b.height - a.height) * f)
-            return [(r, wordLine[i], 1)]
-        }
-        return [(a, wordLine[i], 1 - f), (b, wordLine[i + 1], f)]
+    /// Where the eye is: the current word's box (frame probe only).
+    private func wordBox(_ h: Double) -> CGRect? {
+        guard !wordPill.isEmpty, h < Double(wordPill.count) else { return nil }
+        return wordPill[max(0, Int(h))]
     }
 
-    /// The pill dwells on the word being said and hops to the next one over the last part of the interval
-    /// (smootherstep), so it reads as a word highlight rather than a sliding lens.
+    /// The light dwells on the word being said and moves to the next one over the last part of the interval
+    /// (smootherstep), so it reads as a word lighting up rather than a sliding lens.
     static func hop(_ f: CGFloat) -> CGFloat {
         let t = max(0, min(1, (f - (1 - T.pillHop)) / T.pillHop))
         return t * t * t * (t * (t * 6 - 15) + 10)
     }
 
-    /// Whole words that are gold, with weights (crossfade from the current word to the next during the hop).
-    private func goldWords(_ h: Double) -> [(word: Int, alpha: CGFloat)] {
+    /// Whole words that are lit, with weights (crossfade from the current word to the next during the hop).
+    private func litWords(_ h: Double) -> [(word: Int, alpha: CGFloat)] {
         let n = wordPill.count
         guard n > 0, h < Double(n) else { return [] }
         let i = max(0, Int(h)), g = Self.hop(CGFloat(h - Double(i)))
@@ -391,14 +396,19 @@ final class PrompterTextView: NSView {
             contentAlpha = min(1, contentAlpha + CGFloat(dt / T.crossfadeIn))
             if contentAlpha >= 1 { fade = .none }
         }
+        if reveal < 1, now >= revealStart {
+            reveal = min(1, CGFloat((now - revealStart) / 0.34))
+        }
         let target = Double(targetOffset())
         scroll.step(toward: target, omega: T.scrollOmega, dt: dt)
         if scroll.settled(at: target, tolerance: 0.02) { scroll = Spring1D(value: target, velocity: 0) }
 
-        if abs(drawn.head - head.display) > 1e-5 || abs(drawn.scroll - scroll.value) > 1e-4 || drawn.alpha != contentAlpha {
+        if abs(drawn.head - head.display) > 1e-5 || abs(drawn.scroll - scroll.value) > 1e-4 || drawn.alpha != contentAlpha
+            || drawn.reveal != reveal {
             needsDisplay = true
         }
-        let idle = head.isSettled && scroll.value == target && { if case .none = fade { return true }; return false }()
+        let idle = head.isSettled && scroll.value == target && (reveal >= 1 || !revealed)
+            && { if case .none = fade { return true }; return false }()
         if live, FrameProbe.dumpDir != nil { FrameProbe.shared.dumpFrame(self) }
         // While following, keep ticking (cheap when nothing moves) so a glide can start the instant voice returns.
         if idle && !following { l.isPaused = true }
@@ -410,44 +420,45 @@ final class PrompterTextView: NSView {
         let t0 = CACurrentMediaTime()
         guard let c = config, !lines.isEmpty, let ctx = NSGraphicsContext.current?.cgContext else { return }
         let scale = window?.backingScaleFactor ?? 2
-        if scale != cacheScale { cache.removeAll(); cacheScale = scale }
+        if scale != cacheScale { cache.removeAll(); nowCache.removeAll(); cacheScale = scale }
         let off = CGFloat(scroll.value)
         let h = head.display
-        drawn = (h, scroll.value, contentAlpha)
+        drawn = (h, scroll.value, contentAlpha, reveal)
+        // Arrival: ease out, rising into place.
+        let r = 1 - pow(1 - reveal, 3)
+        guard r > 0.001 else { return }
+        let rise = reduceMotion ? 0 : NotchMotion.rise * (1 - r)
 
         ctx.saveGState()
         ctx.clip(to: bounds)
-        ctx.setAlpha(textAlpha * contentAlpha)
+        ctx.setAlpha(textAlpha * contentAlpha * r)
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
         ctx.saveGState()
         if c.mirrored { ctx.translateBy(x: bounds.width, y: 0); ctx.scaleBy(x: -1, y: 1) }
-        ctx.translateBy(x: 0, y: -off)
+        ctx.translateBy(x: 0, y: rise - off)
 
-        // Highlight pills (under the text).
-        let ps = pills(h)
-        for p in ps where p.alpha > 0.01 {
-            let r = p.rect
-            let radius = min(9, r.height * 0.3)
-            ctx.setFillColor(NSColor(white: 1, alpha: 0.11 * p.alpha).cgColor)
-            ctx.addPath(CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil)); ctx.fillPath()
-            // A short warm underline anchors the eye on the word to say next.
-            let bar = CGRect(x: r.minX + 5, y: r.maxY - 2.5, width: max(4, r.width - 10), height: 2)
-            ctx.setFillColor(HaloPalette.accentNS.withAlphaComponent(0.9 * p.alpha).cgColor)
-            ctx.addPath(CGPath(roundedRect: bar, cornerWidth: 1, cornerHeight: 1, transform: nil)); ctx.fillPath()
-        }
-
-        // Lines: spoken left of the sweep, upcoming right of it, a soft gradient in between.
+        // Lines: read left of the sweep, ahead right of it, a soft gradient in between.
         let top = off - Self.pad, bottom = off + bounds.height + Self.pad
         let first = firstLine(atOrBelow: top)
         let sweep = sweepX(h)
         let fadeW = max(8, c.fontSize * T.sweepFadeEm)
+        // Lines leaving the top blur as they go: none at about one line down, the full 4 pt at the edge.
+        let blurFrom = c.lineAdvance * 0.95
         var li = first
         while li < lines.count, lines[li].rect.minY < bottom {
             let line = lines[li]
             let e = sweep - line.sweepStart + line.used.minX
             let rect = imageRect(line)
             if e - fadeW >= line.used.maxX {
-                drawImage(ctx, image(li, .spoken), in: rect)
+                let mid = line.rect.midY - off
+                let w = reduceMotion ? 0 : Self.smooth(1 - mid / blurFrom)
+                if w > 0.02, let blurred = image(li, .blurred) {
+                    ctx.saveGState(); ctx.setAlpha(1 - w); drawImage(ctx, image(li, .spoken), in: rect); ctx.restoreGState()
+                    ctx.saveGState(); ctx.setAlpha(w); drawImage(ctx, blurred, in: rect.insetBy(dx: -Self.blurPad, dy: -Self.blurPad))
+                    ctx.restoreGState()
+                } else {
+                    drawImage(ctx, image(li, .spoken), in: rect)
+                }
             } else if e <= line.used.minX {
                 drawImage(ctx, image(li, .upcoming), in: rect)
             } else {
@@ -465,21 +476,19 @@ final class PrompterTextView: NSView {
             li += 1
         }
 
-        // The current word turns gold (whole words, crossfading to the next during the hop).
-        for g in goldWords(h) where g.alpha > 0.01 {
-            let line = wordLine[g.word]
+        // The word being said: full white with a soft bloom, crossfading to the next during the hop.
+        for g in litWords(h) where g.alpha > 0.01 {
             ctx.saveGState()
-            ctx.clip(to: wordPill[g.word].insetBy(dx: T.pillPadX - 1.5, dy: -2))
             ctx.setAlpha(g.alpha)
-            drawImage(ctx, image(line, .gold), in: imageRect(lines[line]))
+            drawImage(ctx, nowImage(g.word), in: imageRect(lines[wordLine[g.word]]))
             ctx.restoreGState()
         }
         ctx.restoreGState()
 
-        // Edge fades: spoken lines dissolve upward toward the notch; the last line softens at the bottom.
+        // Edge fades: read lines dissolve upward toward the notch; the last line softens at the bottom.
         // Drawn as "erase" gradients so they look identical on screen and in snapshots.
         ctx.setBlendMode(.destinationOut)
-        let topFade = c.visibleLines >= 3 ? c.lineAdvance * 0.6 : c.lineAdvance * 0.18
+        let topFade = c.visibleLines >= 3 ? c.lineAdvance * 0.75 : c.lineAdvance * 0.25
         let bottomFade = c.lineAdvance * (c.visibleLines >= 3 ? 0.7 : 0.4)
         let cs = CGColorSpaceCreateDeviceGray()
         if let g = CGGradient(colorsSpace: cs, colors: [CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 0.6),
@@ -496,11 +505,19 @@ final class PrompterTextView: NSView {
         evictCache(keeping: first, through: li)
 
         if FrameProbe.enabled {
-            let hx = ps.max { $0.alpha < $1.alpha }.map { $0.rect.midX } ?? .nan
-            let hy = ps.max { $0.alpha < $1.alpha }.map { $0.rect.midY - off } ?? .nan
-            FrameProbe.shared.sample(scrollY: off, headX: hx, headY: hy, head: h, work: CACurrentMediaTime() - t0)
+            let box = wordBox(h)
+            FrameProbe.shared.sample(scrollY: off, headX: box?.midX ?? .nan, headY: box.map { $0.midY - off } ?? .nan,
+                                     head: h, work: CACurrentMediaTime() - t0)
         }
     }
+
+    private static func smooth(_ x: CGFloat) -> CGFloat {
+        let t = max(0, min(1, x))
+        return t * t * (3 - 2 * t)
+    }
+
+    /// Extra margin around a blurred line image so the blur isn't clipped.
+    private static let blurPad: CGFloat = 8
 
     private func firstLine(atOrBelow y: CGFloat) -> Int {
         var lo = 0, hi = lines.count
@@ -525,6 +542,13 @@ final class PrompterTextView: NSView {
     private func image(_ li: Int, _ v: Variant) -> CGImage? {
         let key = li * 3 + v.rawValue
         if let img = cache[key] { return img }
+        if v == .blurred {
+            guard let sharp = image(li, .spoken) else { return nil }
+            let img = Self.blurred(sharp, radius: Self.blurRadius * (cacheScale > 0 ? cacheScale : 2),
+                                   pad: Self.blurPad * (cacheScale > 0 ? cacheScale : 2))
+            cache[key] = img
+            return img
+        }
         let line = lines[li]
         let r = imageRect(line)
         let scale = cacheScale > 0 ? cacheScale : 2
@@ -539,9 +563,8 @@ final class PrompterTextView: NSView {
         ctx.setShouldSubpixelPositionFonts(true)
         ctx.setAllowsFontSubpixelPositioning(true)
         switch v {
-        case .upcoming: break
+        case .upcoming, .blurred: break
         case .spoken: lm.addTemporaryAttribute(.foregroundColor, value: spokenColor, forCharacterRange: line.chars)
-        case .gold: lm.addTemporaryAttribute(.foregroundColor, value: currentColor, forCharacterRange: line.chars)
         }
         let prev = NSGraphicsContext.current
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
@@ -553,7 +576,51 @@ final class PrompterTextView: NSView {
         return img
     }
 
+    /// Word `w` alone, full white with its bloom, in its line's image rect.
+    private func nowImage(_ w: Int) -> CGImage? {
+        if let img = nowCache[w] { return img }
+        let line = lines[wordLine[w]]
+        let r = imageRect(line)
+        let scale = cacheScale > 0 ? cacheScale : 2
+        let pw = Int((r.width * scale).rounded(.up)), ph = Int((r.height * scale).rounded(.up))
+        guard pw > 0, ph > 0, let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
+                                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.translateBy(x: 0, y: r.height)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.setShouldSmoothFonts(false)
+        ctx.setShouldSubpixelPositionFonts(true)
+        ctx.setAllowsFontSubpixelPositioning(true)
+        // Shadow blur is in device space, so scale it with the backing.
+        ctx.setShadow(offset: .zero, blur: NotchInk.bloomRadius * scale,
+                      color: NSColor(white: 1, alpha: NotchInk.bloomAlpha).cgColor)
+        let chars = ranges[w]
+        lm.addTemporaryAttribute(.foregroundColor, value: currentColor, forCharacterRange: chars)
+        let prev = NSGraphicsContext.current
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+        lm.drawGlyphs(forGlyphRange: lm.glyphRange(forCharacterRange: chars, actualCharacterRange: nil),
+                      at: CGPoint(x: 0, y: -r.minY))
+        NSGraphicsContext.current = prev
+        lm.removeTemporaryAttribute(.foregroundColor, forCharacterRange: chars)
+        let img = ctx.makeImage()
+        nowCache[w] = img
+        return img
+    }
+
+    /// A Gaussian-blurred copy of `img`, grown by `pad` pixels on every side (pixel units).
+    private static func blurred(_ img: CGImage, radius: CGFloat, pad: CGFloat) -> CGImage? {
+        let input = CIImage(cgImage: img)
+        let out = input.applyingGaussianBlur(sigma: Double(radius) / 2)
+            .cropped(to: input.extent.insetBy(dx: -pad, dy: -pad))
+        return blurContext.createCGImage(out, from: out.extent)
+    }
+    private static let blurContext = CIContext(options: [.cacheIntermediates: false])
+
     private func evictCache(keeping first: Int, through last: Int) {
+        if nowCache.count > 24, let anyWord = litWords(head.display).first?.word {
+            nowCache = nowCache.filter { abs($0.key - anyWord) < 12 }
+        }
         guard cache.count > 60 else { return }
         let lo = (first - 4) * 3, hi = (last + 8) * 3
         cache = cache.filter { $0.key >= lo && $0.key < hi }
@@ -632,10 +699,13 @@ struct ScriptSurface: NSViewRepresentable {
     var live = false
     /// Voice-follow active and not paused.
     var following = false
+    /// Text on screen (off during the go-live count-in).
+    var revealed = true
 
     func makeNSView(context: Context) -> PrompterTextView { PrompterTextView(frame: .zero) }
     func updateNSView(_ v: PrompterTextView, context: Context) {
         v.onJump = onJump
+        v.revealed = revealed
         v.textAlpha = textAlpha
         v.live = live
         v.following = following

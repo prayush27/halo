@@ -1,16 +1,14 @@
 import AppKit
-import Charts
 import SwiftUI
 import HaloCore
 
-// Rehearsal report (DESIGN-v2 §7.6). Plain and calm: how long it took against the estimate, one sentence on
-// how it went, three numbers, pace over time, and the details (fillers, how much of the script you said or
-// which points you covered). Worked out on this Mac and never saved.
+// Rehearsal report (DESIGN-v3 "Rehearsal report"). One number, one pace strip, three plain sentences.
+// Worked out on this Mac and never saved.
 
 @MainActor
 enum RehearsalReportWindow {
     private static var window: NSWindow?
-    static let size = CGSize(width: 580, height: 660)
+    static let size = CGSize(width: 560, height: 420)
 
     static func show(_ report: RehearsalReport) {
         present(AnyView(RehearsalReportView(report: report) { window?.close() }))
@@ -37,7 +35,7 @@ enum RehearsalReportWindow {
         w.title = "Rehearsal"
         w.isMovableByWindowBackground = true
         w.isReleasedWhenClosed = false
-        w.backgroundColor = HaloColor.canvasNS
+        w.backgroundColor = HaloColor.windowNS
         w.haloFit(size)
         w.center()
         return w
@@ -50,16 +48,18 @@ struct NoTapeView: View {
     var body: some View {
         VStack(spacing: 0) {
             Spacer()
-            HaloRing(lit: false, size: 30, lineWidth: 2.4, idle: HaloColor.inkTertiary)
-                .padding(.bottom, 18)
-            EmptyState(slate: "", line: "Nothing recorded yet.",
-                       note: "Go live once and the report shows up here.") {
-                Button("Done", action: close).buttonStyle(.haloPrimary).keyboardShortcut(.defaultAction)
-            }
+            Text("Nothing recorded yet.").font(HaloFont.rowTitle).foregroundStyle(HaloColor.ink)
+            Text("Go live once and the report shows up here.")
+                .font(HaloFont.body).foregroundStyle(HaloColor.ink2).padding(.top, 4)
             Spacer()
+            HStack {
+                Spacer()
+                Button("Done", action: close).buttonStyle(.haloQuiet).keyboardShortcut(.defaultAction)
+            }
         }
+        .padding(.horizontal, 40).padding(.bottom, 20)
         .frame(width: RehearsalReportWindow.size.width, height: RehearsalReportWindow.size.height)
-        .background(HaloColor.canvas)
+        .background(HaloColor.window)
         .ignoresSafeArea()
     }
 }
@@ -67,39 +67,66 @@ struct NoTapeView: View {
 struct RehearsalReportView: View {
     var report: RehearsalReport
     var close: () -> Void
+    @State private var shown = false
+
+    private var hero: ReportNotes.Hero { ReportNotes.hero(for: report) }
+    private var sentences: [String] { ReportNotes.sentences(for: report) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Spacer().frame(height: 46)
-            Text(caption).font(HaloType.sf(13)).foregroundStyle(HaloColor.inkSecondary).lineLimit(1)
-            Text(Verdict.headline(for: report)).haloText(.hero).foregroundStyle(HaloColor.ink)
-                .lineLimit(1).minimumScaleFactor(0.7)
-                .padding(.top, 4)
-            Text(Verdict.line(for: report))
-                .font(HaloType.sf(15)).lineSpacing(3).foregroundStyle(HaloColor.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 8)
-            numbers.padding(.top, 26)
-            PaceChart(series: report.paceSeries, bucketSeconds: report.bucketSeconds, duration: report.duration,
-                      average: report.averageWPM)
-                .frame(height: 186)
-                .padding(.top, 26)
-            details.padding(.top, 20)
-            Spacer(minLength: HaloSpace.m)
-            footer
+            Spacer().frame(height: 52)
+            Text(report.title.isEmpty ? "Untitled" : report.title)
+                .font(HaloFont.rowTitle).foregroundStyle(HaloColor.ink).lineLimit(1)
+            Text(caption).font(HaloFont.body).monospacedDigit().foregroundStyle(HaloColor.ink2)
+                .lineLimit(1).padding(.top, 2)
+
+            heroNumber.padding(.top, 6)
+
+            if !ReportNotes.isShort(report) {
+                PaceStrip(report: report, shown: shown)
+                    .frame(height: 56)
+                    .padding(.top, 12)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(Array(sentences.enumerated()), id: \.offset) { i, s in
+                    Text(s).font(Font(NSFont.systemFont(ofSize: 15))).foregroundStyle(HaloColor.ink)
+                        .lineLimit(1).minimumScaleFactor(0.85)
+                        .opacity(shown ? 1 : 0)
+                        .offset(y: shown ? 0 : HaloMotion.contentRise)
+                        .animation(HaloMotion.ui.delay(HaloMotion.reduceMotion ? 0 : 0.18 + Double(i) * 0.06), value: shown)
+                }
+            }
+            .padding(.top, 26)
+
+            Spacer(minLength: 0)
+            HStack {
+                Spacer()
+                Button("Done", action: close).buttonStyle(.haloQuiet).keyboardShortcut(.defaultAction)
+                    .padding(.trailing, -8)
+            }
         }
-        .padding(.horizontal, 32).padding(.bottom, 24)
+        .padding(.horizontal, 40).padding(.bottom, 18)
         .frame(width: RehearsalReportWindow.size.width, height: RehearsalReportWindow.size.height)
-        .background(HaloColor.canvas)
+        .background(HaloColor.window)
         .ignoresSafeArea()
+        .onAppear { shown = true }
     }
 
-    /// "Q3 product update · Tuesday 14:02 · 3rd run"
+    /// "Saturday 14:02 · 3:42 · 3rd run"
     private var caption: String {
-        var parts = [report.title.isEmpty ? "Untitled" : report.title,
-                     report.date.formatted(.dateTime.weekday(.wide).hour().minute())]
+        var parts = [day, HaloFormat.runTime(report.duration)]
         if report.take > 1 { parts.append("\(Self.ordinal(report.take)) run") }
         return parts.joined(separator: " · ")
+    }
+
+    /// "Today 14:02", "Yesterday 09:10", "Saturday 14:02"
+    private var day: String {
+        let time = report.date.formatted(date: .omitted, time: .shortened)
+        let cal = Calendar.current
+        if cal.isDateInToday(report.date) { return "Today \(time)" }
+        if cal.isDateInYesterday(report.date) { return "Yesterday \(time)" }
+        return report.date.formatted(.dateTime.weekday(.wide).hour().minute())
     }
 
     static func ordinal(_ n: Int) -> String {
@@ -107,159 +134,211 @@ struct RehearsalReportView: View {
         return f.string(from: NSNumber(value: n)) ?? "\(n)"
     }
 
-    // MARK: Numbers
-
-    private var fillerRate: Double { Double(report.fillerTotal) / max(1, report.duration / 60) }
-
-    private var numbers: some View {
-        HStack(alignment: .top, spacing: 0) {
-            BigReadout(value: HaloFormat.runTime(report.duration), label: "Run time", note: runTimeNote.text, warn: runTimeNote.warn)
-            BigReadout(value: "\(Int(report.averageWPM.rounded()))", unit: "wpm", label: "Pace",
-                       note: Verdict.paceWord(report.averageWPM), warn: report.averageWPM > 175 || report.averageWPM < 100)
-            BigReadout(value: "\(report.fillerTotal)", label: "Fillers",
-                       note: report.fillerTotal == 0 ? "None at all" : String(format: "%.1f a minute", fillerRate),
-                       warn: fillerRate > 4)
+    private var heroNumber: some View {
+        let h = hero
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(h.value).font(HaloFont.hero(96)).tracking(-2).foregroundStyle(HaloColor.ink)
+                .contentTransition(.numericText())
+            .padding(.leading, -3)
+            Text(h.unit).font(HaloFont.rowTitle).foregroundStyle(HaloColor.ink2)
         }
-    }
-
-    private var runTimeNote: (text: String, warn: Bool) {
-        guard let est = report.estimatedDuration, est > 10, (report.reached ?? 0) > 0.9 else {
-            return ("\(report.wordsSpoken) words", false)
-        }
-        let d = report.duration - est
-        if abs(d) < 5 { return ("Right on the estimate", false) }
-        return ("Estimate \(HaloFormat.runTime(est))", abs(d) / est > 0.2)
-    }
-
-    // MARK: Details
-
-    private var details: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: HaloSpace.m) {
-                Text("Fillers").font(HaloType.sf(13)).foregroundStyle(HaloColor.ink)
-                Spacer(minLength: HaloSpace.s)
-                Text(fillerList).font(HaloType.sf(13)).monospacedDigit().foregroundStyle(HaloColor.inkSecondary)
-                    .lineLimit(1).truncationMode(.tail)
-            }
-            .settingsRowPadding()
-            if let line = adherenceLine {
-                HaloRule().padding(.leading, HaloSpace.l)
-                HStack(spacing: HaloSpace.m) {
-                    Text(line.label).font(HaloType.sf(13)).foregroundStyle(HaloColor.ink)
-                    Spacer(minLength: HaloSpace.s)
-                    Text(line.note).font(HaloType.sf(13)).monospacedDigit()
-                        .foregroundStyle(line.warn ? HaloColor.skipped : HaloColor.inkSecondary).lineLimit(1)
-                    Meter(fraction: line.fraction, warn: line.warn).frame(width: 90, height: 4)
-                }
-                .settingsRowPadding()
-            }
-            ForEach(report.skippedPoints.prefix(2), id: \.self) { p in
-                HaloRule().padding(.leading, HaloSpace.l)
-                HStack(spacing: 8) {
-                    Image(systemName: "minus").font(.system(size: 11, weight: .bold)).foregroundStyle(HaloColor.skipped)
-                    Text(p).font(HaloType.serif(14)).foregroundStyle(HaloColor.ink).lineLimit(1)
-                    Spacer()
-                }
-                .settingsRowPadding()
-            }
-        }
-        .haloSurface(.panel)
-    }
-
-    /// "“um” 6, “like” 4, “so” 3, “you know” 2"
-    private var fillerList: String {
-        guard !report.fillers.isEmpty else { return "None" }
-        return report.fillers.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
-            .map { "“\($0.key)” \($0.value)" }.joined(separator: ",  ")
-    }
-
-    private var adherenceLine: (label: String, note: String, fraction: Double, warn: Bool)? {
-        if let a = report.adherence {
-            let reached = report.reached ?? 0
-            let pct = "\(Int((a * 100).rounded()))%"
-            return ("Script", reached >= 0.98 ? "\(pct) said, start to finish" : "\(pct) said, stopped \(Int((reached * 100).rounded()))% in",
-                    a, a < 0.7)
-        }
-        if let c = report.pointsCovered, let t = report.pointsTotal, t > 0 {
-            let skipped = report.pointsSkipped ?? 0
-            return ("Points", skipped > 0 ? "\(c) of \(t) covered, \(skipped) skipped" : "\(c) of \(t) covered",
-                    Double(c) / Double(t), skipped > 0)
-        }
-        return nil
-    }
-
-    // MARK: Footer
-
-    private var footer: some View {
-        HStack(spacing: HaloSpace.s) {
-            Text("Stays on this Mac.").haloText(.caption).foregroundStyle(HaloColor.inkTertiary)
-            Spacer()
-            if canRetake {
-                Button("Rehearse again") { retake() }.buttonStyle(.haloSecondary)
-            }
-            Button("Done", action: close).buttonStyle(.haloPrimary).keyboardShortcut(.defaultAction)
-        }
-    }
-
-    private var canRetake: Bool { AppModel.shared.documents.contains { $0.title == report.title } }
-
-    private func retake() {
-        let m = AppModel.shared
-        guard let doc = m.documents.first(where: { $0.title == report.title }) else { return }
-        close()
-        m.start(doc)
-    }
-}
-
-/// A number that matters: value first in SF Expanded with tabular digits, a caption under it, and one short note.
-private struct BigReadout: View {
-    var value: String
-    var unit: String? = nil
-    var label: String
-    var note: String
-    var warn = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(value).haloText(.bigNumber).foregroundStyle(HaloColor.ink)
-                if let unit { Text(unit).font(HaloType.sf(15, .semibold)).foregroundStyle(HaloColor.inkSecondary) }
-            }
-            Text(label).font(HaloType.sf(13, .medium)).foregroundStyle(HaloColor.ink).padding(.top, 2)
-            Text(note).haloText(.caption).foregroundStyle(warn ? HaloColor.skipped : HaloColor.inkSecondary).lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .lineLimit(1)
         .accessibilityElement(children: .combine)
     }
 }
 
-/// A thin fill bar in a recessed track.
-private struct Meter: View {
-    var fraction: Double
-    var warn: Bool
+// MARK: - Pace strip
+
+/// Pace over the run, drawn like a Voice Memos waveform: one thin bar per moment, height is pace, pauses are
+/// gaps. A faint rule at the run's average; faint ticks under the strip where paragraphs began. No axes.
+struct PaceStrip: View {
+    var report: RehearsalReport
+    var shown = true
+
+    private var values: [Double] {
+        report.strip.isEmpty ? report.paceSeries : report.strip
+    }
+
     var body: some View {
+        let v = values
+        // No axis, so the scale can be relative: the floor sits well under the slowest speech, which gives
+        // the strip Voice Memos' range instead of a row of near-equal bars.
+        let spoken = v.filter { $0 > 0 }
+        let top = max(1, spoken.max() ?? 1)
+        // 10th percentile, so the half-silent bars at the edge of a pause don't flatten everything else.
+        let floor = spoken.isEmpty ? 0 : spoken.sorted()[spoken.count / 10] * 0.7
+        let level = { (wpm: Double) -> CGFloat in CGFloat(max(0.12, min(1, (wpm - floor) / max(1, top - floor)))) }
         GeometryReader { g in
-            ZStack(alignment: .leading) {
-                Capsule().fill(HaloColor.well)
-                Capsule().fill(warn ? HaloColor.skipped : HaloColor.ink.opacity(0.7))
-                    .frame(width: g.size.width * max(0, min(1, fraction)))
+            let w = g.size.width, h = g.size.height - 7
+            let slot = w / CGFloat(max(1, v.count))
+            let barW = max(1.5, min(2.5, slot * 0.42))
+            ZStack(alignment: .topLeading) {
+                if report.averageWPM > 0 {
+                    Rectangle().fill(HaloColor.hairlineStrong)
+                        .frame(width: w, height: 1)
+                        .offset(y: h - h * level(report.averageWPM))
+                }
+                ForEach(Array(v.enumerated()), id: \.offset) { i, wpm in
+                    let x = slot * (CGFloat(i) + 0.5) - barW / 2
+                    let bh = wpm <= 0 ? barW : max(barW, h * level(wpm))
+                    Capsule()
+                        .fill(wpm <= 0 ? HaloColor.ink3.opacity(0.6) : HaloColor.ink2)
+                        .frame(width: barW, height: shown ? bh : barW)
+                        .offset(x: x, y: h - (shown ? bh : barW))
+                        .animation(HaloMotion.ui.delay(HaloMotion.reduceMotion ? 0 : Double(i) / Double(max(1, v.count)) * 0.25),
+                                   value: shown)
+                }
+                ForEach(Array(ticks.enumerated()), id: \.offset) { _, t in
+                    Rectangle().fill(HaloColor.ink3)
+                        .frame(width: 1, height: 4)
+                        .offset(x: w * CGFloat(t / max(1, report.duration)), y: h + 3)
+                }
             }
         }
+        .accessibilityElement()
+        .accessibilityLabel("Pace over time")
+        .accessibilityValue("Average \(Int(report.averageWPM.rounded())) words per minute, \(report.pauses.count) long pauses")
     }
+
+    private var ticks: [Double] { report.paragraphTimes.filter { $0 > 1 && $0 < report.duration - 1 } }
 }
 
-// MARK: - Verdict
+// MARK: - The number and the sentences
 
-/// One plain sentence on how it went, the way a friend would say it.
-enum Verdict {
-    static func paceWord(_ wpm: Double) -> String {
-        switch wpm {
-        case ..<100: "Slow. Pick it up a little"
-        case ..<120: "Unhurried"
-        case ...160: "Easy to follow"
-        case ...175: "A little quick"
-        default: "Fast. Take a breath"
+/// The hero number and three plain, factual sentences picked from the run.
+enum ReportNotes {
+    /// Under this, pace is noise: the hero shows the run time instead.
+    static let shortRun: TimeInterval = 20
+
+    static func isShort(_ r: RehearsalReport) -> Bool { r.duration < shortRun || r.wordsSpoken < 15 }
+
+    struct Hero { var value: String; var unit: String }
+
+    static func hero(for r: RehearsalReport) -> Hero {
+        if r.mode == .points, let c = r.pointsCovered, let t = r.pointsTotal, t > 0 {
+            return Hero(value: "\(c)", unit: "of \(t) points")
         }
+        if isShort(r) {
+            let s = Int(r.duration.rounded())
+            return Hero(value: "\(s)", unit: s == 1 ? "second" : "seconds")
+        }
+        return Hero(value: "\(Int(r.averageWPM.rounded()))", unit: "wpm")
+    }
+
+    private struct Note { var order: Int; var weight: Double; var text: String }
+
+    static func sentences(for r: RehearsalReport) -> [String] {
+        var notes: [Note] = []
+        func add(_ order: Int, _ weight: Double, _ text: String) { notes.append(Note(order: order, weight: weight, text: text)) }
+        let short = isShort(r)
+
+        // Talking points: what was missed matters most.
+        if r.mode == .points, let c = r.pointsCovered, let t = r.pointsTotal, t > 0 {
+            let skipped = r.skippedPoints
+            switch skipped.count {
+            case 0: break
+            case 1: add(0, 100, "Skipped \(quote(skipped[0])).")
+            case 2: add(0, 100, "Skipped \(quote(skipped[0])) and \(quote(skipped[1])).")
+            default: add(0, 100, "Skipped \(skipped.count) points.")
+            }
+            let untouched = t - c - (r.pointsSkipped ?? skipped.count)
+            if untouched == 1 { add(1, 90, "Didn't reach the last point.") }
+            else if untouched > 1 { add(1, 90, "Didn't reach the last \(spelled(untouched)) points.") }
+            add(2, short ? 60 : 24, "Spoke for \(spokenTime(r.duration)).")
+        }
+
+        if short {
+            if r.mode == .script, let reached = r.reached, reached > 0, reached < 0.9 {
+                add(0, 55, "Stopped \(Int((reached * 100).rounded()))% of the way through.")
+            }
+            add(3, 50, r.wordsSpoken == 1 ? "Said one word." : "Said \(r.wordsSpoken) words.")
+            add(9, 45, "Go for a minute or more to see your pace.")
+            if r.fillerTotal > 0 { add(6, 40, fillerSentence(r)) }
+            return pick(notes, max: 3)
+        }
+
+        // Script: how far, and against the estimate.
+        if r.mode == .script, let reached = r.reached {
+            if reached < 0.9, reached > 0 {
+                add(0, 95, "Stopped \(Int((reached * 100).rounded()))% of the way through.")
+            } else if let est = r.estimatedDuration, est > 10 {
+                let d = r.duration - est
+                if abs(d) < 5 { add(0, 26, "Within five seconds of the estimate.") }
+                else {
+                    let amount = spokenTime(abs(d))
+                    add(0, 30 + min(55, abs(d) / est * 220),
+                        d > 0 ? "Ran \(amount) longer than the estimate." : "Came in \(amount) under the estimate.")
+                }
+            }
+            if let a = r.adherence, reached >= 0.9, a < 0.85 {
+                add(1, 40 + (0.85 - a) * 200, "Said \(Int((a * 100).rounded()))% of the script word for word.")
+            }
+        }
+
+        // Pace: its shape over the run, and how it sits against a typical talk.
+        if let shape = paceShape(r) { add(2, shape.weight, shape.text) }
+        if r.averageWPM > 170 { add(3, 40 + (r.averageWPM - 170) * 1.5, "Quick. Most talks sit near 140.") }
+        else if r.averageWPM < 105 { add(3, 40 + (105 - r.averageWPM) * 1.5, "Slow. Most talks sit near 140.") }
+
+        // Pauses.
+        let p = r.pauses
+        switch p.count {
+        case 0: add(5, r.duration > 60 ? 14 : 8, "No pauses over two seconds.")
+        case 1: add(5, 30, "One pause over two seconds, at \(HaloFormat.runTime(p[0].at)).")
+        default:
+            let longest = p.map(\.length).max() ?? 0
+            let tail = longest >= 5 ? ", the longest \(spokenTime(longest))" : ""
+            add(5, min(70, 26 + Double(p.count) * 4), "\(spelled(p.count).capitalizedFirst) pauses over two seconds\(tail).")
+        }
+
+        // Fillers.
+        let rate = Double(r.fillerTotal) / max(1, r.duration / 60)
+        if r.fillerTotal == 0 { add(6, r.duration > 60 ? 22 : 12, "No ums or uhs.") }
+        else { add(6, min(85, 28 + rate * 12), fillerSentence(r)) }
+
+        return pick(notes, max: 3)
+    }
+
+    /// The heaviest notes, read back in a natural order.
+    private static func pick(_ notes: [Note], max n: Int) -> [String] {
+        notes.sorted { $0.weight > $1.weight }.prefix(n).sorted { $0.order < $1.order }.map(\.text)
+    }
+
+    /// Compares the thirds of the run. Needs at least 45 s to say anything.
+    private static func paceShape(_ r: RehearsalReport) -> (text: String, weight: Double)? {
+        let v = (r.strip.isEmpty ? r.paceSeries : r.strip)
+        guard r.duration >= 45, v.count >= 6 else { return nil }
+        let n = v.count / 3
+        func mean(_ s: ArraySlice<Double>) -> Double {
+            let spoken = s.filter { $0 > 0 }
+            return spoken.isEmpty ? 0 : spoken.reduce(0, +) / Double(spoken.count)
+        }
+        let a = mean(v[0..<n]), b = mean(v[n..<(2 * n)]), c = mean(v[(2 * n)...])
+        let m = max(1, r.averageWPM)
+        let spread = ([a, b, c].max()! - [a, b, c].min()!) / m
+        guard spread >= 0.12 else { return ("Your pace held steady.", 18) }
+        let weight = min(80, 20 + spread * 200)
+        if b > a, b > c, b - max(a, c) > m * 0.08 { return ("You sped up in the middle.", weight) }
+        if b < a, b < c, min(a, c) - b > m * 0.08 { return ("You slowed down in the middle.", weight) }
+        return c > a ? ("You sped up toward the end.", weight) : ("You started fast and slowed down.", weight)
+    }
+
+    private static func fillerSentence(_ r: RehearsalReport) -> String {
+        let sorted = r.fillers.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+        guard let first = sorted.first else { return "No ums or uhs." }
+        var s = "Said \u{201C}\(first.key)\u{201D} \(times(first.value))"
+        if sorted.count > 1 { s += " and \u{201C}\(sorted[1].key)\u{201D} \(sorted[1].value)" }
+        return s + "."
+    }
+
+    private static func times(_ n: Int) -> String { n == 1 ? "once" : n == 2 ? "twice" : "\(n) times" }
+
+    /// "18 seconds", "1 minute", "1:24"
+    static func spokenTime(_ s: TimeInterval) -> String {
+        let n = Int(s.rounded())
+        if n < 60 { return n == 1 ? "1 second" : "\(n) seconds" }
+        if n % 60 == 0 { return n == 60 ? "a minute" : "\(n / 60) minutes" }
+        return HaloFormat.runTime(s)
     }
 
     static func spelled(_ n: Int) -> String {
@@ -267,191 +346,77 @@ enum Verdict {
         return n < w.count ? w[n] : "\(n)"
     }
 
-    /// The big line: run time against the estimate. "5:12, 19 seconds over."
-    static func headline(for r: RehearsalReport) -> String {
-        let time = HaloFormat.runTime(r.duration)
-        guard let est = r.estimatedDuration, est > 10, (r.reached ?? 0) > 0.9 else { return "You spoke for \(time)." }
-        let d = (r.duration - est).rounded()
-        if abs(d) < 5 { return "\(time), right on time." }
-        let amount = abs(d) < 60 ? "\(Int(abs(d))) seconds" : HaloFormat.runTime(abs(d))
-        return "\(time), \(amount) \(d > 0 ? "over" : "under")."
-    }
-
-    static func line(for r: RehearsalReport) -> String {
-        let wpm = r.averageWPM
-        let sprints = r.paceSeries.filter { $0 > 180 }.count
-        let pace: String = switch wpm {
-        case ..<100: "A slow pace"
-        case ..<120: "An unhurried pace"
-        case ...165: sprints >= 2 ? "A steady pace with one quick stretch" : "A steady pace"
-        default: "A little fast"
-        }
-
-        let total = r.fillerTotal
-        let top = r.fillers.max { $0.value == $1.value ? $0.key > $1.key : $0.value < $1.value }
-        let fillers: String
-        if total == 0 {
-            fillers = "no fillers"
-        } else if let top, top.value == total {
-            fillers = total == 1 ? "one ‘\(top.key)’" : "\(spelled(total)) ‘\(top.key)’s"
-        } else if let top {
-            fillers = "\(spelled(total)) fillers, mostly ‘\(top.key)’"
-        } else {
-            fillers = "\(spelled(total)) fillers"
-        }
-
-        var sentence = "\(pace) and \(fillers)"
-        if let c = r.pointsCovered, let t = r.pointsTotal, c < t {
-            sentence += ", but you missed \(spelled(t - c)) point\(t - c == 1 ? "" : "s")"
-        } else if let a = r.adherence, a < 0.7 {
-            sentence += ", but you drifted from the script"
-        }
-
-        let rate = Double(total) / max(1, r.duration / 60)
-        let good = (100...170).contains(wpm) && rate <= 2.5 && (r.adherence ?? 1) >= 0.8
-            && (r.pointsSkipped ?? 0) == 0 && (r.reached ?? 1) >= 0.9
-        return sentence + ". " + (good ? "You're ready." : "Worth one more run.")
+    private static func quote(_ point: String) -> String {
+        let t = point.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.count > 48 else { return "\u{201C}\(t)\u{201D}" }
+        var cut = String(t.prefix(46))
+        if let space = cut.lastIndex(of: " ") { cut = String(cut[..<space]) }
+        let short = cut.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)) + "…"
+        return "\u{201C}\(short)\u{201D}"
     }
 }
 
-// MARK: - Pace chart
-
-/// Words per minute over time: a smooth line with a soft area under it, the comfortable 120–160 band as a
-/// quiet stripe, the average as a dashed rule. Hover reads one moment.
-struct PaceChart: View {
-    var series: [Double]
-    var bucketSeconds: Double
-    var duration: Double
-    var average: Double? = nil
-    @State private var hover: Int?
-
-    private struct Point: Identifiable { var id: Int; var t: Double; var wpm: Double }
-    private var points: [Point] {
-        series.enumerated().map { Point(id: $0.offset, t: (Double($0.offset) + 0.5) * bucketSeconds, wpm: $0.element) }
-    }
-    /// The line runs edge to edge: the first and last buckets are held out to 0 and the end.
-    private var linePoints: [Point] {
-        guard let first = series.first, let last = series.last else { return [] }
-        return [Point(id: -1, t: 0, wpm: first)] + points + [Point(id: series.count, t: max(duration, 1), wpm: last)]
-    }
-    private var top: Double { max(220, ((series.max() ?? 0) * 1.1 / 20).rounded(.up) * 20) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Pace").font(HaloType.sf(13, .semibold)).foregroundStyle(HaloColor.ink)
-                Spacer()
-                HStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 2).fill(HaloColor.ink.opacity(0.07)).frame(width: 14, height: 8)
-                    Text("Comfortable, 120–160 wpm").haloText(.caption).foregroundStyle(HaloColor.inkSecondary)
-                }
-            }
-            chart
-        }
-        .accessibilityElement()
-        .accessibilityLabel("Pace over time")
-        .accessibilityValue(series.map { "\(Int($0.rounded()))" }.joined(separator: ", ") + " words per minute")
-    }
-
-    private var chart: some View {
-        Chart {
-            RectangleMark(xStart: .value("Start", 0), xEnd: .value("End", max(duration, 1)),
-                          yStart: .value("Low", 120), yEnd: .value("High", 160))
-                .foregroundStyle(HaloColor.ink.opacity(0.06))
-            ForEach(linePoints) { p in
-                AreaMark(x: .value("Time", p.t), y: .value("Pace", p.wpm))
-                    .interpolationMethod(.monotone)
-                    .foregroundStyle(LinearGradient(colors: [HaloColor.ink.opacity(0.08), HaloColor.ink.opacity(0)],
-                                                    startPoint: .top, endPoint: .bottom))
-                LineMark(x: .value("Time", p.t), y: .value("Pace", p.wpm))
-                    .interpolationMethod(.monotone)
-                    .foregroundStyle(HaloColor.ink)
-                    .lineStyle(StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-            }
-            if let average {
-                RuleMark(y: .value("Average", average))
-                    .foregroundStyle(HaloColor.inkTertiary)
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-            }
-            ForEach(points.filter { $0.wpm > 175 }) { p in
-                PointMark(x: .value("Time", p.t), y: .value("Pace", p.wpm))
-                    .symbolSize(22)
-                    .foregroundStyle(HaloColor.skipped)
-            }
-            if let i = hover, points.indices.contains(i) {
-                let p = points[i]
-                RuleMark(x: .value("Time", p.t))
-                    .foregroundStyle(HaloColor.hairlineStrong)
-                    .annotation(position: .top, spacing: 2, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
-                        Text("\(HaloFormat.runTime(p.t))  \(Int(p.wpm.rounded())) wpm")
-                            .font(HaloType.numeric(11, .medium)).foregroundStyle(HaloColor.ink)
-                            .padding(.horizontal, 7).frame(height: 20)
-                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(HaloColor.raised)
-                                .shadow(color: .black.opacity(0.12), radius: 3, y: 1))
-                    }
-                PointMark(x: .value("Time", p.t), y: .value("Pace", p.wpm))
-                    .symbolSize(30).foregroundStyle(HaloColor.ink)
-            }
-        }
-        .chartXScale(domain: 0...max(duration, 1))
-        .chartYScale(domain: 0...top)
-        .chartXAxis {
-            AxisMarks(values: xTicks) { v in
-                AxisValueLabel {
-                    if let t = v.as(Double.self) {
-                        Text(HaloFormat.runTime(t)).font(HaloType.numeric(10.5)).foregroundStyle(HaloColor.inkTertiary)
-                    }
-                }
-            }
-        }
-        .chartYAxis {
-            AxisMarks(position: .trailing, values: [100, 150, 200]) { v in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(HaloColor.hairline)
-                AxisValueLabel {
-                    if let w = v.as(Double.self) {
-                        Text("\(Int(w))").font(HaloType.numeric(10.5)).foregroundStyle(HaloColor.inkTertiary)
-                    }
-                }
-            }
-        }
-        .chartOverlay { proxy in
-            GeometryReader { g in
-                Rectangle().fill(.clear).contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active(let loc):
-                            guard let plot = proxy.plotFrame else { return }
-                            let x = loc.x - g[plot].origin.x
-                            if let t: Double = proxy.value(atX: x), bucketSeconds > 0 {
-                                hover = min(series.count - 1, max(0, Int(t / bucketSeconds)))
-                            }
-                        case .ended: hover = nil
-                        }
-                    }
-            }
-        }
-    }
-
-    /// Whole minutes (or 30 s / 2 min steps), never the very end, so the last label isn't clipped.
-    private var xTicks: [Double] {
-        guard duration > 0 else { return [0] }
-        let step: Double = duration <= 150 ? 30 : (duration <= 480 ? 60 : (duration <= 960 ? 120 : 300))
-        return Array(stride(from: 0, to: duration - step * 0.4, by: step))
-    }
+private extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
+
+// MARK: - Samples
 
 extension RehearsalReport {
-    /// Sample data for previews and the `--report-demo` flag.
-    static let sample = RehearsalReport(
-        title: "Q3 product update", mode: .script, duration: 312, wordsSpoken: 742, averageWPM: 143,
-        paceSeries: [118, 132, 141, 150, 158, 171, 184, 176, 162, 149, 140, 137, 145, 152, 139, 128, 134, 146, 151, 143],
-        bucketSeconds: 15.6, fillers: ["um": 6, "like": 4, "you know": 2, "so": 3], adherence: 0.91, reached: 1.0,
-        take: 3, date: Date(timeIntervalSince1970: 1_795_615_320), estimatedDuration: 293)
+    /// Builds a report the way the recorder does, from a made-up word timeline: `pace(t)` in wpm, with silences.
+    private static func demo(title: String, mode: PromptMode, duration: TimeInterval, pace: (Double) -> Double,
+                             silences: [(at: Double, length: Double)], fillers: [String: Int], take: Int,
+                             date: TimeInterval) -> RehearsalReport {
+        var samples: [(t: TimeInterval, n: Int)] = []
+        var words = 0.0, t = 0.0
+        while t < duration {
+            if !silences.contains(where: { t >= $0.at && t < $0.at + $0.length }) { words += pace(t) / 60 * 0.4 }
+            samples.append((t, Int(words)))
+            t += 0.4
+        }
+        let bucket = max(5, (duration / 24).rounded())
+        let count = max(1, Int((duration / bucket).rounded(.up)))
+        let series = (0..<count).map { b -> Double in
+            let a = samples.last { $0.t <= Double(b) * bucket }?.n ?? 0
+            let z = samples.last { $0.t <= Double(b + 1) * bucket }?.n ?? a
+            return Double(z - a) / bucket * 60
+        }
+        var r = RehearsalReport(title: title, mode: mode, duration: duration, wordsSpoken: Int(words),
+                                averageWPM: words / duration * 60, paceSeries: series, bucketSeconds: bucket,
+                                fillers: fillers, take: take, date: Date(timeIntervalSince1970: date))
+        r.pauses = Timeline.pauses(samples)
+        r.strip = Timeline.strip(samples, duration: duration, pauses: r.pauses)
+        return r
+    }
 
-    /// A clean run (talking points) for snapshots.
-    static let sampleClean = RehearsalReport(
-        title: "All-hands talking points", mode: .points, duration: 184, wordsSpoken: 441, averageWPM: 144,
-        paceSeries: [128, 139, 146, 150, 148, 141, 144, 152, 147, 139, 143, 149], bucketSeconds: 15.3,
-        fillers: ["um": 2], pointsCovered: 6, pointsSkipped: 0, pointsTotal: 6, take: 1,
-        date: Date(timeIntervalSince1970: 1_795_618_920))
+    /// Sample data for previews and the `--report-demo` flag: a script run that sped up in the middle.
+    static let sample: RehearsalReport = {
+        var r = demo(title: "Lecture 4 intro", mode: .script, duration: 301,
+                     pace: { t in 132 + 34 * exp(-pow((t - 150) / 55, 2)) + 9 * sin(t / 7) },
+                     silences: [(41, 2.6), (96, 3.1), (188, 2.2), (243, 4.4)],
+                     fillers: ["um": 6, "like": 2], take: 3, date: 1_795_615_320)
+        r.adherence = 0.93; r.reached = 1
+        r.estimatedDuration = 283
+        r.paragraphTimes = [58, 121, 176, 239]
+        return r
+    }()
+
+    /// A talking-points run with one skipped point.
+    static let sampleClean: RehearsalReport = {
+        var r = demo(title: "Open mic set", mode: .points, duration: 184,
+                     pace: { t in 146 + 10 * sin(t / 11) + 5 * sin(t / 3.1) },
+                     silences: [(62, 2.4), (131, 3.0)], fillers: ["um": 1], take: 1, date: 1_795_618_920)
+        r.pointsCovered = 4; r.pointsSkipped = 1; r.pointsTotal = 5
+        r.skippedPoints = ["The landlord who only texts in capital letters"]
+        return r
+    }()
+
+    /// A run stopped after a few seconds.
+    static let sampleShort: RehearsalReport = {
+        var r = demo(title: "Best man toast", mode: .script, duration: 12, pace: { _ in 150 }, silences: [],
+                     fillers: [:], take: 1, date: 1_795_620_120)
+        r.adherence = 1; r.reached = 0.12
+        r.estimatedDuration = 61
+        return r
+    }()
 }

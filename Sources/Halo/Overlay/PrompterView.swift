@@ -58,15 +58,35 @@ struct PrompterActions {
 
 // MARK: - Live overlay
 
+/// Where the prompter is in its go-live / end choreography (driven by `OverlayController`).
+struct PrompterStage: Equatable {
+    /// Script text is on screen (false while the shape grows and counts in).
+    var textShown = true
+    /// Count-in running.
+    var countingIn = false
+    /// Extra depth pushed into the lower edge by a count-in tick.
+    var pulse: CGFloat = 0
+    /// Morph progress driven frame by frame on the notch spring (0 tucked, 1 out). nil: follow `expanded`
+    /// with a SwiftUI spring (previews and onboarding).
+    var grow: CGFloat?
+    /// End summary chin progress (0...1).
+    var chin: CGFloat = 0
+    /// End summary in a short chin under the notch (shown while collapsed).
+    var summary: String?
+    /// Silence: the shape breathes.
+    var breathing = false
+}
+
 /// The prompter that hangs under the camera.
 struct PrompterView: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var overlay = OverlayState.shared
     @ObservedObject private var stats = RehearsalRecorder.shared
+    @State private var breathing = false
 
     var body: some View {
         PrompterSurface(content: content, metrics: overlay.metrics, expanded: overlay.expanded,
-                        dimmed: overlay.calibrating, actions: actions)
+                        dimmed: overlay.calibrating, actions: actions, stage: stage)
             .overlay(alignment: .top) {
                 if overlay.calibrating {
                     CalibrationOverlay(metrics: overlay.metrics, screenName: overlay.screenName)
@@ -74,16 +94,44 @@ struct PrompterView: View {
                 }
             }
             .animation(.easeOut(duration: 0.2), value: overlay.calibrating)
+            // Breathe only after a real pause, not the gaps between words.
+            .task(id: quiet) {
+                guard quiet else { breathing = false; return }
+                try? await Task.sleep(for: .seconds(NotchMotion.breathAfter))
+                if !Task.isCancelled { breathing = true }
+            }
+    }
+
+    private var quiet: Bool {
+        model.isLive && !model.isPaused && !model.isSpeaking
+            && (AppModel.simulatedDemo || model.settings.followMode == .voice)
+            && overlay.textShown && !overlay.calibrating
+    }
+
+    private var stage: PrompterStage {
+        PrompterStage(textShown: overlay.textShown, countingIn: overlay.countingIn, pulse: overlay.pulse,
+                      grow: overlay.grow, chin: overlay.chin, summary: overlay.summary, breathing: breathing && quiet)
     }
 
     private var content: PrompterContent {
-        guard model.isLive, let doc = model.liveDocument else { return .sample() }
-        return PrompterContent(mode: doc.mode, body: doc.body, words: model.words, position: model.position,
-                               points: model.pointStates, paused: model.isPaused, speaking: model.isSpeaking,
-                               level: model.inputLevel, elapsed: model.elapsed,
-                               wpm: model.settings.showPace ? stats.liveWPM : nil, followMode: model.settings.followMode,
-                               live: true)
+        guard model.isLive, let doc = model.liveDocument else {
+            // Retracting after a session: keep showing what was on screen, not the sample.
+            if !overlay.calibrating, let last = Self.lastLive { return last }
+            return .sample()
+        }
+        let c = PrompterContent(mode: doc.mode, body: doc.body, words: model.words, position: model.position,
+                                points: model.pointStates, paused: model.isPaused, speaking: model.isSpeaking,
+                                level: model.inputLevel, elapsed: model.elapsed,
+                                wpm: model.settings.showPace ? stats.liveWPM : nil,
+                                // The simulated speaker is voice follow, whatever the saved setting says.
+                                followMode: AppModel.simulatedDemo ? .voice : model.settings.followMode,
+                                live: true)
+        Self.lastLive = c
+        return c
     }
+
+    /// The last live frame's content (a cache, not view state: it never triggers a render).
+    @MainActor private static var lastLive: PrompterContent?
 
     private var actions: PrompterActions {
         PrompterActions(
@@ -100,56 +148,104 @@ struct PrompterView: View {
 
 // MARK: - Surface
 
+/// One black shape. It grows out of the notch on the notch spring; its content follows 80 ms later, rising.
 struct PrompterSurface: View {
     var content: PrompterContent
     var metrics: PrompterMetrics
     var expanded: Bool
     var dimmed = false
     var actions: PrompterActions = .none
+    var stage = PrompterStage()
     @State private var hovering = false
+    @State private var inhale = false
 
     private var s: HaloSettings { metrics.settings }
 
     var body: some View {
-        let full = CGSize(width: metrics.shapeWidth, height: metrics.shapeHeight)
+        let full = CGSize(width: metrics.shapeWidth, height: metrics.shapeHeight + stage.pulse)
         let collapsed = metrics.collapsedSize
-        let size = expanded ? full : collapsed
-        let shoulder = expanded ? metrics.shoulder : (metrics.notch.width > 0 ? metrics.shoulder * 0.4 : 0)
+        let hasNotch = metrics.notch.width > 0
+        let tucked = (shoulder: hasNotch ? metrics.shoulder * 0.4 : 0, radius: min(collapsed.height * 0.4, 10))
+        let summarySize = metrics.summarySize(textWidth: Self.width(of: stage.summary))
+        let driven = stage.grow != nil
+        let g = stage.grow ?? (expanded ? 1 : 0)
+        let c = stage.chin
+        // The chin only opens once the prompter has gone back in.
+        let chinOpen = c > 0.001 && g < 0.02
+        let size = chinOpen ? Self.lerp(collapsed, summarySize, c) : Self.lerp(collapsed, full, g)
+        let t = min(1, max(0, chinOpen ? c : g))
+        let shoulder = tucked.shoulder + (metrics.shoulder - tucked.shoulder) * t
+        let radius = tucked.radius + ((chinOpen ? min(summarySize.height * 0.42, 20) : metrics.bottomRadius) - tucked.radius) * t
         let topPad: CGFloat = metrics.floating ? PrompterMetrics.shadowPad * 0.6 : 0
+        // Content lags the container: it starts once the shape is ~10% out (≈80 ms), rising as it fades in,
+        // and leaves early on the way back.
+        let contentAlpha = driven ? (expanded ? Self.smooth((g - 0.1) / 0.6) : Self.smooth((g - 0.55) / 0.35))
+                                  : (expanded ? 1 : 0)
+
+        let notch = MorphingNotch(size: size, shoulder: shoulder, bottomRadius: radius,
+                                  topRadius: metrics.floating ? radius : 0, scale: inhale ? 1 + NotchMotion.breathScale : 1)
+        let area = CGSize(width: metrics.panelSize.width, height: metrics.panelSize.height - topPad)
 
         ZStack(alignment: .top) {
-            NotchShape(shoulder: shoulder,
-                       bottomRadius: expanded ? metrics.bottomRadius : min(collapsed.height * 0.45, 12),
-                       topRadius: metrics.floating ? metrics.bottomRadius : 0)
+            notch
                 .fill(Color.black.opacity(expanded ? s.backgroundOpacity : 1))
-                .overlay {
-                    // Hairline rim only on the parts that hang over content; invisible against the menu bar.
-                    NotchShape(shoulder: shoulder, bottomRadius: expanded ? metrics.bottomRadius : 8,
-                               topRadius: metrics.floating ? metrics.bottomRadius : 0)
-                        .stroke(LinearGradient(colors: [.clear, .white.opacity(0.07)], startPoint: .top, endPoint: .bottom),
-                                lineWidth: 1)
+                .shadow(color: .black.opacity(0.35 * min(1, max(0, g))), radius: 18, y: 8)
+                .animation(driven ? nil : NotchMotion.notch, value: expanded)
+                .frame(width: metrics.panelSize.width, height: metrics.panelSize.height - topPad, alignment: .top)
+                .onChange(of: stage.breathing && expanded, initial: true) { _, on in
+                    // Silence: the shape breathes (1.5%, 3 s) instead of showing a warning. Off with Reduce Motion.
+                    if on && !NotchMotion.reduceMotion {
+                        withAnimation(.easeInOut(duration: NotchMotion.breathPeriod / 2).repeatForever(autoreverses: true)) {
+                            inhale = true
+                        }
+                    } else if inhale {
+                        withAnimation(.easeOut(duration: 0.6)) { inhale = false }
+                    }
                 }
-                .frame(width: size.width + 2 * shoulder, height: size.height)
-                .shadow(color: .black.opacity(expanded ? 0.45 : 0), radius: 14, y: 6)
 
             inner
-                .frame(width: full.width, height: full.height)
-                .opacity(expanded ? 1 : 0)
-                .blur(radius: expanded ? 0 : 10)
-                .scaleEffect(expanded ? 1 : 0.9, anchor: .top)
-                .animation(expanded ? .easeOut(duration: 0.32).delay(0.1) : .easeIn(duration: 0.14), value: expanded)
+                .frame(width: metrics.shapeWidth, height: metrics.shapeHeight)
+                .opacity(contentAlpha)
+                .offset(y: NotchMotion.rise * (1 - contentAlpha))
+                .animation(driven ? nil : (expanded ? .easeOut(duration: 0.3).delay(NotchMotion.contentLag) : .easeIn(duration: 0.1)),
+                           value: expanded)
+                .frame(width: area.width, height: area.height, alignment: .top)
+                // Content never draws outside the glass, whatever the morph is doing.
+                .mask(notch.fill(.black).animation(driven ? nil : NotchMotion.notch, value: expanded))
+
+            SummaryChin(text: stage.summary ?? "", progress: chinOpen ? Self.smooth((c - 0.45) / 0.45) : 0)
+                .frame(width: summarySize.width, height: summarySize.height)
         }
         .padding(.top, topPad)
         .frame(width: metrics.panelSize.width, height: metrics.panelSize.height, alignment: .top)
-        .onHover { h in withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { hovering = h } }
+        .onHover { h in withAnimation(NotchMotion.ui) { hovering = h } }
         .environment(\.colorScheme, .dark)
     }
 
+    static func lerp(_ a: CGSize, _ b: CGSize, _ t: CGFloat) -> CGSize {
+        CGSize(width: max(0, a.width + (b.width - a.width) * t), height: max(0, a.height + (b.height - a.height) * t))
+    }
+
+    static func smooth(_ x: CGFloat) -> CGFloat {
+        let t = min(1, max(0, x))
+        return t * t * (3 - 2 * t)
+    }
+
+    static func width(of text: String?) -> CGFloat {
+        guard let text else { return 0 }
+        return ceil((text as NSString).size(withAttributes: [.font: NotchType.summaryNS]).width)
+    }
+
+    private var textOn: Bool { stage.textShown }
+
     private var inner: some View {
         VStack(spacing: 0) {
-            EarsBar(content: content, metrics: metrics, hovering: hovering && !dimmed, actions: actions)
+            EarsBar(content: content, metrics: metrics, hovering: hovering && !dimmed && textOn,
+                    live: textOn && content.live, actions: actions)
                 .frame(height: metrics.topBand)
-                .padding(.horizontal, max(14, metrics.horizontalInset - 6))
+                .padding(.horizontal, max(16, metrics.horizontalInset - 4))
+                .opacity(textOn ? 1 : 0)
+                .animation(textOn ? .easeOut(duration: 0.3).delay(NotchMotion.contentLag) : nil, value: textOn)
             Spacer(minLength: 0).frame(height: 4)
             ZStack {
                 Group {
@@ -157,36 +253,36 @@ struct PrompterSurface: View {
                         PointsSurface(points: content.points, settings: s, lineAdvance: metrics.lineAdvance, actions: actions)
                             .scaleEffect(x: s.mirror ? -1 : 1, y: 1)
                             .mask(fadeMask)
+                            .opacity(textOn ? 1 : 0)
+                            .offset(y: textOn ? 0 : NotchMotion.rise)
                     } else {
                         ScriptSurface(config: ScriptSurfaceConfig(body: content.body, words: content.words,
                                                                    style: s.fontStyle, fontSize: s.fontSize,
                                                                    lineAdvance: metrics.lineAdvance,
                                                                    visibleLines: s.visibleLines, mirrored: s.mirror),
                                       position: content.position, onJump: actions.jump,
-                                      textAlpha: dimmed ? 0.08 : (content.paused ? 0.4 : 1),
+                                      textAlpha: dimmed ? 0.08 : (content.paused ? 0.35 : 1),
                                       live: content.live,
-                                      following: content.live && !content.paused && !dimmed && content.followMode != .manual)
+                                      following: content.live && !content.paused && !dimmed && content.followMode != .manual,
+                                      revealed: textOn)
                     }
                 }
-                .opacity(dimmed ? 0.08 : (content.paused ? 0.4 : 1))
-                .blur(radius: content.paused ? 0.6 : 0)
                 .animation(.easeInOut(duration: 0.25), value: content.paused)
+                .animation(.easeOut(duration: 0.34).delay(NotchMotion.contentLag), value: textOn)
 
                 if content.paused && !dimmed {
-                    PausedChip(action: actions.togglePause).transition(.scale(scale: 0.9).combined(with: .opacity))
+                    ResumeGlyph(action: actions.togglePause)
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
                 }
             }
             .frame(height: metrics.textHeight)
             .padding(.horizontal, metrics.horizontalInset)
             .clipped()
             Spacer(minLength: 0)
-            ProgressLine(progress: content.progress, paused: content.paused)
-                .padding(.horizontal, metrics.bottomRadius + 4)
-                .padding(.bottom, 6)
         }
     }
 
-    /// Spoken lines dissolve upward into the notch; the last line softens at the bottom edge.
+    /// Points mode: covered points dissolve upward into the notch; the last row softens at the bottom edge.
     private var fadeMask: some View {
         let h = max(1, metrics.textHeight)
         let top = min(0.45, metrics.lineAdvance * 0.62 / h)
@@ -201,33 +297,44 @@ struct PrompterSurface: View {
     }
 }
 
-// MARK: - Ears (status left/right of the notch; controls on hover)
-//
-// v2 chrome (DESIGN-v2 §7.9): SF at 10.5–11 pt, tabular digits for time, sentence case, no mono, no caps, no
-// tracking. "Live" is the halo ring lit gold, not a red dot or a level ladder. Gold stays reserved for the
-// word being read and the lit ring.
+/// The end summary: "3:42 · 138 wpm" in the chin under the camera. Rises in after the chin opens.
+struct SummaryChin: View {
+    var text: String
+    /// 0 hidden ... 1 in place.
+    var progress: CGFloat
 
-/// Shared type and ink for the prompter chrome (the notch is always black, so these are fixed, not dynamic).
-enum PrompterChrome {
-    static let label = HaloType.sf(11, .medium)
-    static let digits = HaloType.numeric(11, .medium)
-    /// Status text ("Following your voice", "Paused").
-    static let quiet = Color.white.opacity(0.45)
-    /// The timer: a little brighter than status, it's glanced at.
-    static let time = Color.white.opacity(0.72)
+    var body: some View {
+        Text(text)
+            .font(NotchType.summary)
+            .foregroundStyle(Color.white.opacity(0.92))
+            .lineLimit(1)
+            .fixedSize()
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .padding(.bottom, 8)
+            .opacity(progress)
+            .offset(y: NotchMotion.rise * (1 - progress))
+            .accessibilityHidden(progress < 0.5)
+    }
 }
+
+// MARK: - Shoulders (status left/right of the notch; controls on hover)
+//
+// v3: the left shoulder holds the tally (a 6 pt red dot, the only colour on screen, hollow while paused); the
+// right shoulder holds the elapsed time in white 45%, tabular. Voice follow is the default and gets no label;
+// manual / steady / points progress get a small one. No wpm, no pace warnings.
 
 struct EarsBar: View {
     var content: PrompterContent
     var metrics: PrompterMetrics
     var hovering: Bool
+    var live = true
     var actions: PrompterActions
 
     var body: some View {
         HStack(spacing: 0) {
             ZStack(alignment: .leading) {
                 if hovering {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 2) {
                         EarButton(symbol: "backward.fill", help: "Back a sentence", action: actions.back)
                         EarButton(symbol: content.paused ? "play.fill" : "pause.fill",
                                   help: content.paused ? "Resume" : "Pause", prominent: true, action: actions.togglePause)
@@ -235,7 +342,7 @@ struct EarsBar: View {
                     }
                     .transition(.opacity.combined(with: .offset(y: -4)))
                 } else {
-                    StatusPill(content: content).transition(.opacity.combined(with: .offset(y: 4)))
+                    StatusPill(content: content, live: live).transition(.opacity.combined(with: .offset(y: 4)))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -244,25 +351,27 @@ struct EarsBar: View {
 
             ZStack(alignment: .trailing) {
                 if hovering {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 2) {
                         EarButton(symbol: "arrow.counterclockwise", help: "Start over", action: actions.restart)
                         EarButton(symbol: "xmark", help: "Stop", action: actions.stop)
                     }
                     .transition(.opacity.combined(with: .offset(y: -4)))
-                } else {
-                    PaceAndTimer(content: content, showTimer: metrics.settings.showTimer)
+                } else if metrics.settings.showTimer {
+                    Text(NotchType.clock(content.elapsed))
+                        .font(NotchType.time)
+                        .foregroundStyle(NotchInk.ink2)
                         .transition(.opacity.combined(with: .offset(y: 4)))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .font(PrompterChrome.label)
-        .foregroundStyle(PrompterChrome.quiet)
-        .padding(.top, metrics.notch.height > 0 ? 0 : 3)
+        .font(NotchType.status)
+        .foregroundStyle(NotchInk.ink2)
+        .padding(.top, metrics.notch.height > 0 ? 0 : 4)
     }
 }
 
-/// A hover control: an SF Symbol on a white 10% capsule (the notch is already black glass, so no glass here).
+/// A hover control: a bare SF Symbol; a faint round fill only under the pointer.
 struct EarButton: View {
     var symbol: String
     var help: String
@@ -273,11 +382,11 @@ struct EarButton: View {
     var body: some View {
         Button { action?() } label: {
             Image(systemName: symbol)
-                .font(.system(size: prominent ? 11 : 9.5, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(over || prominent ? 1 : 0.8))
-                .frame(width: prominent ? 30 : 26, height: 20)
-                .background(Capsule().fill(Color.white.opacity(over ? 0.2 : (prominent ? 0.14 : 0.1))))
-                .contentShape(Capsule())
+                .font(.system(size: prominent ? 11.5 : 10, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(over ? 1 : (prominent ? 0.9 : 0.62)))
+                .frame(width: 24, height: 22)
+                .background(Circle().fill(Color.white.opacity(over ? 0.12 : 0)))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .help(help)
@@ -286,118 +395,76 @@ struct EarButton: View {
     }
 }
 
-/// Left ear: the halo ring (lit while Halo is following you) and one plain sentence about what it's doing.
+/// Left shoulder: the tally, plus a word only when it says something voice-follow doesn't.
 struct StatusPill: View {
     var content: PrompterContent
+    var live = true
 
-    private var text: String {
+    private var text: String? {
         if content.paused { return "Paused" }
         if content.mode == .points, !content.points.isEmpty {
             let done = content.points.filter { $0.status == .covered }.count
-            return "\(done) of \(content.points.count) covered"
+            return "\(done) of \(content.points.count)"
         }
         switch content.followMode {
-        case .voice: return "Following your voice"
-        case .autoScroll: return "Steady pace"
+        case .voice: return nil
+        case .autoScroll: return "Steady"
         case .manual: return "Manual"
         }
     }
 
     var body: some View {
-        HStack(spacing: 6) {
-            HaloRing(lit: !content.paused, size: 9, lineWidth: 1.6, idle: .white.opacity(0.45), glow: 0.6)
-            // Narrow prompters drop the sentence before they'd truncate it.
-            ViewThatFits(in: .horizontal) {
-                Text(text).monospacedDigit()
-                Color.clear.frame(width: 0, height: 0)
+        HStack(spacing: 7) {
+            // Previews (Settings, Home) aren't live, so they carry no tally at all.
+            if live { Tally(lit: !content.paused) }
+            if let text {
+                // Narrow prompters drop the word before they'd truncate it.
+                ViewThatFits(in: .horizontal) {
+                    Text(text).monospacedDigit()
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .lineLimit(1)
             }
-            .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(content.paused ? "Paused" : "Live. \(text)")
+        .accessibilityLabel(content.paused ? "Paused" : (text.map { "Live. \($0)" } ?? "Live"))
     }
 }
 
-/// Right ear: pace hint and timer.
-struct PaceAndTimer: View {
-    var content: PrompterContent
-    var showTimer: Bool
-
+/// The tally light: 6 pt #FF3B2F while live, a dim hollow ring while paused.
+struct Tally: View {
+    var lit: Bool
     var body: some View {
-        HStack(spacing: 10) {
-            if let wpm = content.wpm, wpm > 20, !content.paused {
-                let pace = Pace(wpm: wpm)
-                HStack(spacing: 3) {
-                    if let symbol = pace.symbol {
-                        Image(systemName: symbol).font(.system(size: 9.5, weight: .semibold))
-                    }
-                    Text("\(Int(wpm.rounded())) wpm").font(PrompterChrome.digits)
-                }
-                .foregroundStyle(pace.color)
-                .help(pace.help)
-            }
-            if showTimer {
-                Text(HaloFormat.timecode(content.elapsed))
-                    .font(PrompterChrome.digits)
-                    .foregroundStyle(PrompterChrome.time)
-            }
+        ZStack {
+            Circle().fill(NotchInk.tally).opacity(lit ? 1 : 0)
+                .shadow(color: NotchInk.tally.opacity(lit ? 0.55 : 0), radius: 3)
+            Circle().strokeBorder(Color.white.opacity(lit ? 0 : 0.4), lineWidth: 1)
         }
+        .frame(width: 6, height: 6)
+        .animation(NotchMotion.ui, value: lit)
     }
 }
 
-/// Speaking pace bands (conversational presenting sits around 120–160 wpm).
-struct Pace {
-    var wpm: Double
-    var isFast: Bool { wpm > 175 }
-    var isSlow: Bool { wpm < 100 }
-    var symbol: String? { isFast ? "hare.fill" : (isSlow ? "tortoise.fill" : nil) }
-    var color: Color { isFast || isSlow ? HaloPalette.amber : PrompterChrome.quiet }
-    var help: String { isFast ? "A little fast. Take a breath." : (isSlow ? "A little slow" : "Good pace") }
-}
-
-/// Shown over the dimmed text while paused. Plain: a dark capsule, one line, no colour.
-struct PausedChip: View {
+/// While paused the text dims and the tally goes hollow; nothing is drawn over the words. A click anywhere on
+/// the text resumes.
+struct ResumeGlyph: View {
     var action: (() -> Void)?
     var body: some View {
-        Button { action?() } label: {
-            HStack(spacing: 7) {
-                Image(systemName: "play.fill").font(.system(size: 10.5, weight: .semibold))
-                Text("Paused. Click to resume.")
-            }
-            .font(HaloType.sf(13, .medium))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14).frame(height: 30)
-            .background(Capsule().fill(Color(white: 0.16)))
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
-            .shadow(color: .black.opacity(0.6), radius: 10)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// How far through the script you are: a quiet white hairline along the bottom edge.
-struct ProgressLine: View {
-    var progress: Double
-    var paused: Bool
-    var body: some View {
-        GeometryReader { g in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.07))
-                Capsule()
-                    .fill(Color.white.opacity(paused ? 0.18 : 0.34))
-                    .frame(width: max(2, g.size.width * progress))
-            }
-        }
-        .frame(height: 2)
-        // A critically damped spring retargets without restarting, so bursty updates read as one glide.
-        .animation(.spring(response: 0.9, dampingFraction: 1), value: progress)
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture { action?() }
+            .help("Click to resume")
+            .accessibilityElement()
+            .accessibilityLabel("Resume")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action?() }
     }
 }
 
 // MARK: - Points mode
 
-/// Points mode: the current point is large; just-covered points tick and float away; skipped points stay as
-/// amber reminders; the next couple are previewed small.
+/// Points mode: the current point is large and white; just-covered points tick and float away; skipped points
+/// stay as quiet reminders; the next couple are previewed small at the "ahead" luminance.
 struct PointsSurface: View {
     var points: [PointState]
     var settings: HaloSettings
@@ -420,9 +487,9 @@ struct PointsSurface: View {
         VStack(alignment: .leading, spacing: lineAdvance * 0.18) {
             ForEach(justCovered) { p in
                 HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(HaloPalette.mint)
+                    Image(systemName: "checkmark").foregroundStyle(Color.white.opacity(0.62))
                         .symbolEffect(.bounce, value: p.id)
-                    Text(p.text).strikethrough(color: .white.opacity(0.35)).foregroundStyle(HaloPalette.inkTertiary).lineLimit(1)
+                    Text(p.text).foregroundStyle(NotchInk.wordRead).lineLimit(1)
                 }
                 .font(settings.fontStyle.swiftUIFont(size: small, weight: .medium))
                 .matchedGeometryEffect(id: p.id, in: rows, properties: .position, anchor: .leading)
@@ -437,9 +504,7 @@ struct PointsSurface: View {
                                 Text(p.text).lineLimit(1)
                             }
                             .font(settings.fontStyle.swiftUIFont(size: small * 0.82, weight: .semibold))
-                            .foregroundStyle(HaloPalette.amber)
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(Capsule().fill(HaloPalette.amber.opacity(0.14)))
+                            .foregroundStyle(NotchInk.ink2)
                         }
                         .buttonStyle(.plain)
                         .help("Skipped. Click to go back to it.")
@@ -449,12 +514,13 @@ struct PointsSurface: View {
             }
             if let current {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Circle().fill(HaloPalette.accent).frame(width: 8, height: 8)
-                        .shadow(color: HaloPalette.accent.opacity(0.8), radius: 4)
+                    Circle().fill(Color.white).frame(width: 6, height: 6)
+                        .shadow(color: .white.opacity(0.6), radius: 4)
                         .alignmentGuide(.firstTextBaseline) { d in d[.bottom] + settings.fontSize * 0.08 }
                     Text(current.text)
                         .font(settings.fontStyle.swiftUIFont(size: settings.fontSize))
                         .foregroundStyle(.white)
+                        .shadow(color: .white.opacity(0.35), radius: 6)
                         .lineLimit(max(1, settings.visibleLines - 1))
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -468,18 +534,18 @@ struct PointsSurface: View {
                                         // Leave fast: the checked-off copy of this row is already sliding up.
                                         removal: .opacity.animation(.easeOut(duration: 0.08))))
             } else if !points.isEmpty {
-                Label("Every point covered", systemImage: "checkmark.seal.fill")
+                Label("Every point covered", systemImage: "checkmark")
                     .font(settings.fontStyle.swiftUIFont(size: settings.fontSize * 0.8))
-                    .foregroundStyle(HaloPalette.mint)
+                    .foregroundStyle(.white)
                     .transition(.scale.combined(with: .opacity))
             }
             ForEach(upcoming.prefix(max(1, settings.visibleLines - 1))) { p in
                 HStack(spacing: 10) {
-                    Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1.2).frame(width: 8, height: 8)
+                    Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1).frame(width: 6, height: 6)
                     Text(p.text).lineLimit(1)
                 }
                 .font(settings.fontStyle.swiftUIFont(size: small, weight: .medium))
-                .foregroundStyle(HaloPalette.inkSecondary)
+                .foregroundStyle(NotchInk.wordAhead)
                 .contentShape(Rectangle())
                 .onTapGesture { actions.focusPoint?(p.id) }
                 .matchedGeometryEffect(id: p.id, in: rows, properties: .position, anchor: .leading)
@@ -517,15 +583,15 @@ struct CalibrationOverlay: View {
         let topPad: CGFloat = metrics.floating ? PrompterMetrics.shadowPad * 0.6 : 0
         VStack(spacing: 8) {
             ZStack {
-                Circle().stroke(HaloPalette.accent.opacity(0.5), lineWidth: 1.5)
+                Circle().stroke(Color.white.opacity(0.5), lineWidth: 1.5)
                     .frame(width: 30, height: 30).scaleEffect(pulse ? 1.25 : 0.85).opacity(pulse ? 0 : 1)
-                Image(systemName: "scope").font(.system(size: 18, weight: .semibold)).foregroundStyle(HaloPalette.accent)
+                Image(systemName: "scope").font(.system(size: 18, weight: .semibold)).foregroundStyle(.white)
             }
             .frame(height: 30)
             .padding(.top, metrics.notch.height > 0 ? metrics.notch.height + 2 : 4)
             Text("Drag so the crosshair sits right under your camera.")
-                .font(HaloType.sf(13, .semibold)).foregroundStyle(.white)
-            Text(screenName).font(HaloType.sf(11)).foregroundStyle(HaloPalette.inkTertiary)
+                .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+            Text(screenName).font(.system(size: 11)).foregroundStyle(NotchInk.ink2)
             Spacer(minLength: 0)
             HStack(spacing: 8) {
                 Button("Reset") { OverlayController.shared.resetCalibration() }
@@ -551,7 +617,7 @@ struct CalibrationButtonStyle: ButtonStyle {
     var prominent: Bool
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(HaloType.sf(12, prominent ? .semibold : .medium))
+            .font(.system(size: 12, weight: prominent ? .semibold : .medium))
             .foregroundStyle(prominent ? .black : .white)
             .padding(.horizontal, 14).frame(height: 26)
             .background(Capsule().fill(prominent ? Color.white.opacity(configuration.isPressed ? 0.8 : 1)

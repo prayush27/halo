@@ -2,278 +2,248 @@ import AppKit
 import SwiftUI
 import HaloCore
 
-// Pieces of Home (DESIGN-v2 §7.2): the window notch that drops open into the prompter, sheet tiles,
-// the import sheet, the delete toast.
+// Pieces of the main window (DESIGN-v3 "Home"): the window notch, a script row, titlebar buttons, the undo
+// toast, the drag strip.
 
-/// Named coordinate space of the main window's root; sheet frames for the zoom are measured in it.
-let mainRootSpace = "halo.mainRoot"
+// MARK: - Window notch
 
-// MARK: - Window notch (hover = preview, click = Go live)
+/// What the window notch is showing.
+enum WindowNotchState: Equatable {
+    /// The bare notch (editor, or nothing selected).
+    case closed
+    /// The selected script's next words, exactly as they'll look live.
+    case preview(id: UUID, words: [String], now: Int?)
+    /// One plain sentence in white (empty library, a file being dragged over the window).
+    case message(String)
+    /// A session is running.
+    case live
+}
 
-/// The small black notch hanging from the top-centre of the window. Hover for 250 ms and it drops open into
-/// a live preview of your next line (the mini prompter); click goes live. Mouse-out closes it at once.
-struct HomeWindowNotch: View {
-    var lines: [String]
-    var lit: Bool
-    var enabled: Bool
-    var onGo: () -> Void
-    /// Snapshot/preview: force the open state.
-    var forceOpen = false
+/// The 1:1 replica of the notch at the top centre of the main window. It springs open (notch spring) into a
+/// preview of the selected script; its text arrives 70 ms after the shape settles. Click it (or ⌘↩) to go
+/// live; while live it carries the tally dot and the elapsed time, and a click stops.
+struct WindowNotch: View {
+    var state: WindowNotchState
+    /// Width of the open notch, shoulders included (the list column + both shoulders).
+    var openWidth: CGFloat
+    var enabled = true
+    var action: () -> Void = {}
 
-    @State private var open = false
-    @State private var hoverTask: Task<Void, Never>?
-    @State private var openHeight: CGFloat = 104
+    @State private var hover = false
     @State private var pressed = false
-    @Environment(\.colorScheme) private var scheme
 
-    private static let closed = CGSize(width: 132, height: 26)
-    private static let openWidth: CGFloat = 452
+    static let textSize: CGFloat = 26
+    static let band: CGFloat = NotchMetrics.collapsed.height
+    static var textInset: CGFloat { ScriptListRow.inset }
+    static let bottomInset: CGFloat = 22
 
     var body: some View {
-        let isOpen = (open || forceOpen) && enabled && !lines.isEmpty
-        let size = isOpen ? CGSize(width: Self.openWidth, height: openHeight) : Self.closed
+        let size = Self.size(for: state, openWidth: openWidth, hover: hover && enabled)
+        let r = NotchMetrics.radius(for: size.height)
+        let shape = NotchShape(shoulder: NotchMetrics.shoulder, bottomRadius: r)
         ZStack(alignment: .top) {
-            NotchShape(shoulder: isOpen ? 9 : 7, bottomRadius: isOpen ? 22 : Self.closed.height * 0.42)
-                .fill(HaloColor.notch)
-                .overlay(NotchShape(shoulder: isOpen ? 9 : 7, bottomRadius: isOpen ? 22 : Self.closed.height * 0.42)
-                    .stroke(HaloColor.notchEdge, lineWidth: 1))
-                .frame(width: size.width, height: size.height)
-            // Closed: the ring, idle (white) or lit (live).
-            HaloRing(lit: lit, size: 11, lineWidth: 1.8, idle: .white.opacity(0.75))
-                .padding(.top, (Self.closed.height - 11) / 2)
-                .opacity(isOpen ? 0 : 1)
-            // Open: the prompter, revealed as the shape grows (not scaled: text never stretches).
-            MiniPrompter(lines: lines, reading: (0, 0), width: Self.openWidth, fontSize: 17, shoulder: 9, elapsed: nil,
-                         status: "Click to go live  ⌘↩", lit: lit)
-                .fixedSize()
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { openHeight = $0 }
-                .opacity(isOpen ? 1 : 0)
-                .frame(width: Self.openWidth, alignment: .top)
+            shape.fill(HaloColor.glass)
+            content(width: size.width)
         }
         .frame(width: size.width, height: size.height, alignment: .top)
-        .clipShape(Rectangle())
-        .scaleEffect(pressed ? 0.985 : 1, anchor: .top)
-        .shadow(color: .black.opacity(isOpen ? (scheme == .dark ? 0.6 : 0.25) : 0), radius: 18, y: 8)
-        .shadow(color: HaloColor.haloGlow.opacity(lit ? 0.35 : 0), radius: 10, y: 3)
-        .contentShape(Rectangle())
-        .onHover { h in
-            hoverTask?.cancel()
-            if h {
-                hoverTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(250))
-                    guard !Task.isCancelled else { return }
-                    withAnimation(HaloMotion.respecting(HaloMotion.settle)) { open = true }
-                }
-            } else {
-                withAnimation(HaloMotion.respecting(HaloMotion.snap)) { open = false }
-            }
-        }
+        .clipShape(shape)
+        // The edge separates black from a near-black window; it stops short of the top, where the real notch
+        // meets the bezel.
+        .overlay(shape.stroke(HaloColor.notchEdge, lineWidth: 1).mask(Rectangle().padding(.top, 2)))
+        .scaleEffect(pressed ? 0.97 : 1, anchor: .top)
+        .contentShape(shape)
+        .animation(HaloMotion.notch, value: size)
+        .onHover { h in hover = h }
         .simultaneousGesture(DragGesture(minimumDistance: 0)
-            .onChanged { _ in if !pressed { withAnimation(HaloMotion.snap) { pressed = true } } }
-            .onEnded { _ in
-                withAnimation(HaloMotion.snap) { pressed = false }
-                guard enabled else { return }
-                withAnimation(HaloMotion.respecting(HaloMotion.snap)) { open = false }
-                onGo()
+            .onChanged { _ in
+                guard enabled, !pressed else { return }
+                withAnimation(.easeOut(duration: 0.08)) { pressed = true }
+            }
+            .onEnded { v in
+                withAnimation(HaloMotion.notch) { pressed = false }
+                guard enabled, abs(v.translation.width) < 8, abs(v.translation.height) < 8 else { return }
+                action()
             })
-        .help(enabled ? "Go live" : "")
+        .frame(width: max(openWidth, NotchMetrics.collapsed.width), alignment: .top)
+        .help(help)
         .accessibilityElement()
-        .accessibilityLabel("Go live")
+        .accessibilityLabel(state == .live ? "Stop" : "Go live")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { if enabled { onGo() } }
-        .frame(width: Self.openWidth, height: max(openHeight, Self.closed.height), alignment: .top)
+        .accessibilityAction { if enabled { action() } }
+    }
+
+    private var help: String {
+        guard enabled else { return "" }
+        return state == .live ? "Stop (⌘.)" : "Go live (⌘↩)"
+    }
+
+    @ViewBuilder
+    private func content(width: CGFloat) -> some View {
+        let textWidth = width - 2 * NotchMetrics.shoulder - 2 * Self.textInset
+        switch state {
+        case .closed:
+            EmptyView()
+        case .preview(let id, let words, let now):
+            PrompterText(words: words, now: now, size: Self.textSize, width: textWidth, maxLines: 2)
+                .padding(.top, Self.band)
+                .id(id)
+                .transition(.haloRise)
+        case .message(let text):
+            PrompterText(words: text.split(separator: " ").map(String.init), now: 0, size: Self.textSize,
+                         width: textWidth, maxLines: 2)
+                .padding(.top, Self.band)
+                .id(text)
+                .transition(.haloRise)
+        case .live:
+            LiveNotchStatus()
+                .frame(width: width - 2 * NotchMetrics.shoulder)
+                .transition(.haloRise)
+        }
+    }
+
+    static func size(for state: WindowNotchState, openWidth: CGFloat, hover: Bool) -> CGSize {
+        let textWidth = openWidth - 2 * NotchMetrics.shoulder - 2 * textInset
+        switch state {
+        case .closed, .live:
+            let c = NotchMetrics.collapsed
+            return hover ? CGSize(width: c.width + 12, height: c.height + 3) : c
+        case .preview(_, let words, let now):
+            let lines = PrompterText.wrap(words, size: textSize, width: textWidth)
+            let first = now.flatMap { n in lines.firstIndex { $0.contains(n) } } ?? 0
+            let shown = max(1, min(2, lines.count - first))
+            return CGSize(width: openWidth, height: band + PrompterText.height(lines: shown, size: textSize) + bottomInset)
+        case .message(let text):
+            // A sentence: the notch opens just wide enough for it (never wider than the list).
+            let natural = PrompterText.naturalWidth(text.split(separator: " ").map(String.init), size: textSize) + 2
+            let width = min(openWidth, natural + 2 * textInset + 2 * NotchMetrics.shoulder)
+            let w = width - 2 * NotchMetrics.shoulder - 2 * textInset
+            let lines = PrompterText.wrap(text.split(separator: " ").map(String.init), size: textSize, width: w)
+            return CGSize(width: width, height: band + PrompterText.height(lines: min(2, lines.count), size: textSize) + bottomInset)
+        }
     }
 }
 
-// MARK: - Sheet tile
+/// Tally dot at the left shoulder, elapsed time at the right. Observes the model only here, so the ticking
+/// clock never re-renders the window.
+private struct LiveNotchStatus: View {
+    @ObservedObject private var model = AppModel.shared
+    var body: some View {
+        HStack {
+            TallyDot()
+            Spacer()
+            Text(HaloFormat.timecode(model.elapsed))
+                .font(HaloType.numeric(12, .medium))
+                .foregroundStyle(HaloColor.notchInk2)
+                .contentTransition(.numericText())
+        }
+        .padding(.horizontal, 16)
+        .frame(height: NotchMetrics.collapsed.height)
+    }
+}
 
-/// One sheet in the Scripts grid: a page (or blank page / import well) with its caption underneath.
-/// Hover lifts it 2 pt and deepens its shadow (no scale); press settles it; keyboard focus draws the system
-/// focus ring around the sheet.
-struct SheetTile<Page: View>: View {
+// MARK: - Script row
+
+/// One script in the list: title (15 Semibold) and first line (12, ink2) on the left, duration (13, tabular,
+/// ink2) on the right. 56 pt tall. Hover and selection are fills, radius 8 continuous; no separators.
+struct ScriptListRow: View {
     var title: String
-    var meta: String
-    var focused = false
-    var lift = true
-    var action: () -> Void
-    @ViewBuilder var page: Page
+    var firstLine: String
+    var duration: String
+    var selected: Bool
+    var live = false
 
-    static var size: CGSize { CGSize(width: 196, height: 128) }
+    @State private var hover = false
+
+    static let height: CGFloat = 56
+    /// Text inset inside the row; the notch's text uses the same inset, so the two left edges line up.
+    static let inset: CGFloat = 20
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title.isEmpty ? "Untitled" : title)
+                    .font(HaloFont.rowTitle)
+                    .foregroundStyle(title.isEmpty ? HaloColor.ink3 : HaloColor.ink)
+                    .lineLimit(1)
+                if !firstLine.isEmpty {
+                    Text(firstLine)
+                        .font(HaloFont.secondary)
+                        .foregroundStyle(HaloColor.ink2)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            if live { TallyDot() }
+            Text(duration)
+                .font(HaloFont.duration)
+                .foregroundStyle(HaloColor.ink2)
+        }
+        .padding(.horizontal, Self.inset)
+        .frame(height: Self.height)
+        .background {
+            RoundedRectangle(cornerRadius: HaloRadius.row, style: .continuous)
+                .fill(selected ? HaloColor.selected : (hover ? HaloColor.hover : Color.clear))
+        }
+        .contentShape(RoundedRectangle(cornerRadius: HaloRadius.row, style: .continuous))
+        .onHover { hover = $0 }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+    }
+}
+
+// MARK: - Titlebar
+
+/// A titlebar glyph button (gear, plus, back): ink2, a quiet fill on hover, no border, no glass.
+struct TitlebarButton: View {
+    var symbol: String
+    var help: String
+    var action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 10) {
-                page.frame(width: Self.size.width, height: Self.size.height)
-                PageCaption(title: title, meta: meta)
-                    .frame(width: Self.size.width, alignment: .leading)
-            }
-            .contentShape(Rectangle())
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .regular))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(SheetButtonStyle(focused: focused, lift: lift))
-        .accessibilityLabel(title)
-        .accessibilityHint(meta)
+        .buttonStyle(TitlebarButtonStyle())
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
 
-private struct SheetButtonStyle: ButtonStyle {
-    var focused: Bool
-    var lift: Bool
-    func makeBody(configuration: Configuration) -> some View {
-        SheetBody(configuration: configuration, focused: focused, lift: lift)
-    }
-
-    private struct SheetBody: View {
-        let configuration: Configuration
-        var focused: Bool
-        var lift: Bool
+struct TitlebarButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { StyledBody(configuration: configuration) }
+    private struct StyledBody: View {
+        let configuration: ButtonStyleConfiguration
         @State private var hover = false
-        @Environment(\.colorScheme) private var scheme
-
         var body: some View {
-            let pressed = configuration.isPressed
-            let up = lift && hover && !pressed
             configuration.label
-                .background(alignment: .top) {
-                    // The lift shadow sits under the page only (not the caption).
-                    RoundedRectangle(cornerRadius: HaloRadius.page, style: .continuous)
-                        .fill(Color.black.opacity(0.001))
-                        .frame(width: SheetTile<EmptyView>.size.width, height: SheetTile<EmptyView>.size.height)
-                        .shadow(color: .black.opacity(up ? (scheme == .dark ? 0.5 : 0.13) : 0), radius: up ? 14 : 4, y: up ? 8 : 2)
-                }
-                .overlay(alignment: .top) {
-                    if focused {
-                        RoundedRectangle(cornerRadius: HaloRadius.page + 3, style: .continuous)
-                            .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3)
-                            .frame(width: SheetTile<EmptyView>.size.width + 6, height: SheetTile<EmptyView>.size.height + 6)
-                            .offset(y: -3)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .offset(y: up ? -2 : 0)
-                .scaleEffect(pressed ? 0.985 : 1, anchor: .center)
-                .animation(HaloMotion.respecting(HaloMotion.snap), value: up)
-                .animation(pressed ? nil : HaloMotion.respecting(HaloMotion.snap), value: pressed)
+                .foregroundStyle(hover ? HaloColor.ink : HaloColor.ink2)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(configuration.isPressed ? HaloColor.selected : (hover ? HaloColor.hover : .clear)))
                 .onHover { hover = $0 }
         }
     }
 }
 
-/// The import sheet: a dashed well that takes dropped files (Keynote, PowerPoint, Word, text).
-struct ImportWell: View {
-    var targeted: Bool
-    var body: some View {
-        let s = RoundedRectangle(cornerRadius: HaloRadius.page, style: .continuous)
-        VStack(spacing: 8) {
-            Image(systemName: targeted ? "arrow.down.doc.fill" : "arrow.down.doc")
-                .font(.system(size: 20, weight: .regular))
-                .foregroundStyle(targeted ? HaloColor.ink : HaloColor.inkSecondary)
-            Text(targeted ? "Drop to import" : "Drop a file").font(HaloType.sf(12))
-                .foregroundStyle(targeted ? HaloColor.ink : HaloColor.inkSecondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(s.fill(targeted ? HaloColor.well : Color.clear))
-        .background(s.strokeBorder(targeted ? HaloColor.inkSecondary : HaloColor.hairlineStrong,
-                                   style: StrokeStyle(lineWidth: targeted ? 1.5 : 1.2, dash: [5, 4])))
-        .contentShape(s)
-        .animation(HaloMotion.respecting(HaloMotion.hover), value: targeted)
-    }
-}
-
-// MARK: - Toolbar pieces
-
-/// The hidden-from-screen-share pill. Click runs the check (a real capture, the way Zoom does it).
-struct SharePill: View {
-    var hidden: Bool
-    var action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            Group {
-                if hidden {
-                    StatusItem(symbol: "eye.slash", text: "Hidden from screen share", ok: true)
-                } else {
-                    HStack(spacing: 6) {
-                        Image(systemName: "eye").font(.system(size: 11.5, weight: .medium))
-                        Text("Visible in screen share. Check").font(HaloType.sf(12))
-                    }
-                    .foregroundStyle(HaloColor.skipped)
-                }
-            }
-            .padding(.horizontal, 12).frame(height: 30)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .haloGlass(in: Capsule())
-        .help("Check that people watching your screen share can't see the prompter")
-    }
-}
-
-/// Search field that grows out of the magnifier button.
-struct HomeSearchField: View {
-    @Binding var text: String
-    var focus: FocusState<Bool>.Binding
-    var onClose: () -> Void
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").font(.system(size: 12, weight: .medium))
-                .foregroundStyle(HaloColor.inkSecondary)
-            TextField("Search scripts", text: $text)
-                .textFieldStyle(.plain)
-                .font(HaloType.sf(12.5))
-                .focused(focus)
-                .onExitCommand(perform: onClose)
-                .frame(width: 170)
-            Button(action: onClose) {
-                Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(HaloColor.inkTertiary)
-            }
-            .buttonStyle(.plain)
-            .help("Close search")
-        }
-        .padding(.leading, 11).padding(.trailing, 8).frame(height: 30)
-        .haloGlass(in: Capsule())
-    }
-}
-
-/// The "Recent ⌄" sort control.
-struct SortMenu: View {
-    @Binding var sort: HomeStore.Sort
-    var body: some View {
-        Menu {
-            Picker("Sort by", selection: $sort) {
-                ForEach(HomeStore.Sort.allCases, id: \.self) { Text($0.label).tag($0) }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-        } label: {
-            HStack(spacing: 4) {
-                Text(sort.label)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-            }
-            .font(HaloType.sf(12.5, .medium)).foregroundStyle(HaloColor.inkSecondary)
-            .contentShape(Rectangle())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Sort scripts")
-    }
-}
-
 // MARK: - Toast
 
-/// "“Wedding toast” deleted. Undo" — floats at the bottom for a few seconds after a delete.
+/// "“Best man toast” deleted   Undo" — rises at the bottom for a few seconds after a delete.
 struct UndoToast: View {
     var text: String
     var onUndo: () -> Void
     var body: some View {
-        HStack(spacing: 12) {
-            Text(text).font(HaloType.sf(12.5)).foregroundStyle(HaloColor.ink).lineLimit(1)
+        HStack(spacing: 16) {
+            Text(text).font(HaloFont.body).foregroundStyle(HaloColor.ink).lineLimit(1)
             Button("Undo", action: onUndo)
                 .buttonStyle(.plain)
-                .font(HaloType.sf(12.5, .semibold)).foregroundStyle(HaloColor.ink)
+                .font(HaloFont.bodyStrong).foregroundStyle(HaloColor.ink)
         }
-        .padding(.horizontal, 16).frame(height: 36)
-        .haloGlass(in: Capsule())
+        .padding(.horizontal, 16).frame(height: 40)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(HaloColor.raised)
+            .shadow(color: .black.opacity(0.18), radius: 16, y: 6))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(HaloColor.hairline))
     }
 }
 
