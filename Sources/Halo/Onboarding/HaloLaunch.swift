@@ -78,12 +78,12 @@ final class DemoDriver {
 
     init(points: Bool) { self.points = points }
 
-    static let pointsDoc = ScriptDocument(title: "Q3 product update", body: """
-    - Welcome and why this quarter mattered
-    - Launch numbers: signups doubled after the redesign
-    - What surprised us about onboarding drop-off
-    - Hiring plan for the platform team
-    - The decision we need from you by Friday
+    static let pointsDoc = ScriptDocument(title: "Open mic set", body: """
+    - The landlord who only texts in capital letters
+    - My mother learning to use voice notes
+    - The gym I pay for and have been to twice
+    - Why I don't trust self-checkout machines
+    - Call back to the landlord
     """, mode: .points)
 
     func start(stopAfter: Double?, pauseAfter: Double?) {
