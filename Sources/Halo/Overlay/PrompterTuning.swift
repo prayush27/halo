@@ -77,9 +77,10 @@ enum PrompterTuning {
     // MARK: Look
     /// Width of the spoken/unspoken gradient (in ems of the font size, ≈ 1.5 words).
     static let sweepFadeEm: CGFloat = 3.0
-    /// Fraction of each word interval the highlight spends hopping to the next word (the rest it dwells).
-    static let pillHop: CGFloat = 0.55
-    /// Highlight pill padding around the word's ink.
+    /// Fraction of each word interval the light spends moving to the next word (the rest it dwells). Short:
+    /// with luminance alone, a long crossfade reads as two words lit at once.
+    static let pillHop: CGFloat = 0.22
+    /// Padding around a word's ink (its box, used by the frame probe).
     static let pillPadX: CGFloat = 5
     static let pillPadY: CGFloat = 3
 }

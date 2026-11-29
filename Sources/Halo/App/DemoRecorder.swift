@@ -20,12 +20,34 @@ enum DemoRecorder {
         // Let the launch sequence settle, then go live with the welcome script only.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             for w in NSApp.windows where w !== OverlayController.shared.window { w.orderOut(nil) }
+            // `--demo` may already be live: tuck it back into the notch first so the recording opens on the
+            // prompter growing out of it.
+            let settle: TimeInterval = AppModel.shared.isLive ? 0.7 : 0
+            if AppModel.shared.isLive { AppModel.shared.stop() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + settle) { record(dir: dir, seconds: seconds, fps: fps, args: args) }
+        }
+    }
+
+    private static func record(dir: URL, seconds: Double, fps: Double, args: [String]) {
+        do {
             AppModel.shared.start(ScriptDocument.welcome)
+            // `--record-stop-at=S`: end the session S seconds in, to record the retract and the end summary.
+            if let stopAt = args.first(where: { $0.hasPrefix("--record-stop-at=") }).flatMap({ Double($0.dropFirst(17)) }) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + stopAt) { AppModel.shared.stop() }
+            }
+            // `--record-pause-at=S`: pause S seconds in (to record the paused state).
+            if let pauseAt = args.first(where: { $0.hasPrefix("--record-pause-at=") }).flatMap({ Double($0.dropFirst(18)) }) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + pauseAt) { AppModel.shared.togglePause() }
+            }
             var frame = 0
             let total = Int(seconds * fps)
             Timer.scheduledTimer(withTimeInterval: 1 / fps, repeats: true) { timer in
                 MainActor.assumeIsolated {
                     guard let view = OverlayController.shared.window.contentView else { return }
+                    if args.contains("--record-log") {
+                        let s = OverlayState.shared
+                        print("frame \(frame) grow \(s.grow) chin \(s.chin) pulse \(s.pulse) expanded \(s.expanded)")
+                    }
                     let bounds = view.bounds
                     if let rep = view.bitmapImageRepForCachingDisplay(in: bounds) {
                         view.cacheDisplay(in: bounds, to: rep)
