@@ -415,7 +415,8 @@ struct StatusPill: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            Tally(lit: live && !content.paused)
+            // Previews (Settings, Home) aren't live, so they carry no tally at all.
+            if live { Tally(lit: !content.paused) }
             if let text {
                 // Narrow prompters drop the word before they'd truncate it.
                 ViewThatFits(in: .horizontal) {
