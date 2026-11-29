@@ -20,7 +20,7 @@
 <p align="center"><img src="docs/media/demo.gif" width="760" alt="Halo's prompter under the notch, highlighting each word as the speaker reaches it"></p>
 <p align="center"><sub>The real prompter, rendered frame by frame while Halo's built-in speech simulator reads the welcome script (<code>--demo --record-demo</code>).</sub></p>
 
-When you read notes off a second window, everyone on the call can tell: your eyes are somewhere else. Halo puts the script right under the camera, so reading it looks like eye contact. It listens on your Mac, highlights the word you're on, and keeps your place when you skip a sentence, go back, or wander off script and come back.
+When you read notes off a second window, everyone on the call can tell: your eyes are somewhere else. Halo puts the script right under the camera, so reading it looks like eye contact. It listens on your Mac, lights up the word you're on, and keeps your place when you skip a sentence, go back, or wander off script and come back.
 
 ## Install
 
@@ -37,10 +37,10 @@ When you read notes off a second window, everyone on the call can tell: your eye
 
 ## Using it
 
-1. Write or paste a script, or import one (text, Markdown, Word, RTF, PDF, HTML, PowerPoint or Keynote notes).
-2. Press <kbd>⌘</kbd><kbd>↩</kbd> to go live. The prompter grows out of the notch.
-3. Start talking. The highlight follows you; stop, and it waits.
-4. Press <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>P</kbd> again from any app to put it away.
+1. Pick a script from the list (the notch above it opens into a preview), write a new one with <kbd>⌘</kbd><kbd>N</kbd>, or import one (text, Markdown, Word, RTF, PDF, HTML, PowerPoint or Keynote notes).
+2. Press <kbd>⌘</kbd><kbd>↩</kbd>, or click the notch, to go live. The prompter grows out of the real notch and taps three times on the trackpad to count you in.
+3. Start talking. The word you're on glows; stop, and it waits.
+4. Press <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>P</kbd> from any app to put it away. It shows your time and pace for a moment, then tucks back into the notch.
 
 | Shortcut (works in any app, even with Zoom in front) | Action |
 |---|---|
@@ -55,14 +55,18 @@ All of them can be changed in Settings.
 
 - **Follows your voice, word by word.** It recovers when you skip ahead, re-read a line, restart mid-sentence or ad-lib, and it ignores stage directions like `[pause]`.
 - **Talking-points mode.** Write bullets instead of a script. Halo checks each one off when you've covered it *in your own words*.
-- **Hidden from most screen shares**, with a built-in self-test (*Am I Hidden?*) instead of a promise. See [the caveat](#will-people-on-my-call-really-not-see-it).
+- **Hidden from most screen shares**, with a built-in self-test (*Prompter → Check if Halo is hidden*) instead of a promise. See [the caveat](#will-people-on-my-call-really-not-see-it).
 - **Follows your slides.** While a Keynote or PowerPoint slideshow is playing, the prompter jumps to that slide's presenter notes.
-- **Rehearsal report.** Pace over time, filler words, how closely you stuck to the script, and how long you ran against the estimate.
+- **Rehearsal report.** Your pace as one number, a pace strip over the run, and three plain sentences about what to fix: running long, speeding up, filler words, skipped parts.
 - **Fits your setup.** Notch, external display or external webcam: pick a display and drag the prompter to sit right under your camera.
 
 <p align="center">
-  <img src="docs/media/home.png" width="49%" alt="Home screen with the prompter peeking out of the notch">
-  <img src="docs/media/editor.png" width="49%" alt="Script editor">
+  <img src="docs/media/home.png" width="49%" alt="Home: a copy of the notch previews the selected script above a plain list of scripts">
+  <img src="docs/media/editor.png" width="49%" alt="The script editor">
+</p>
+<p align="center">
+  <img src="docs/media/settings.png" width="49%" alt="Settings with a live prompter preview">
+  <img src="docs/media/report.png" width="49%" alt="Rehearsal report: one number, a pace strip and three sentences">
 </p>
 
 ## How it follows your voice
@@ -155,7 +159,7 @@ Halo makes **no network requests**. There's no account, no analytics and no upda
 | Microphone | To hear you while the prompter is live | The first time you go live with voice follow on |
 | Speech Recognition | To turn your voice into words, on-device | Same time |
 | Automation (Keynote, PowerPoint) | To read the presenter notes of the slide on screen | Only if you turn on slide follow or import notes |
-| Screen Recording | To take one test capture for the *Am I Hidden?* self-test. Nothing is saved or sent | Only when you run the self-test |
+| Screen Recording | To take one test capture for the hidden-from-share self-test. Nothing is saved or sent | Only when you run the self-test |
 
 Scripts are stored as JSON in `~/Library/Application Support/Halo`.
 

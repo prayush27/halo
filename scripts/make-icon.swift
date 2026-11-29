@@ -1,7 +1,6 @@
 // Renders Halo's 1024×1024 app icon master PNG with CoreGraphics.
 // Usage: swift scripts/make-icon.swift <out.png>   (normally run via scripts/make-icon.sh)
 //
-// Concept: a glowing warm halo ring around a dark camera-lens dot, on a deep near-black squircle. No text.
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -37,75 +36,64 @@ func squircle(_ rect: CGRect, n: CGFloat = 4.3) -> CGPath {
 let body = CGRect(x: 100, y: 100, width: 824, height: 824)
 let shape = squircle(body)
 
+// Concept (v3, Black Glass): the notch hangs from the top of a graphite tile. Inside it, one word of the
+// script is lit white; the words already said and still to come are dim bars. A red tally dot is the only colour.
+
 // 1. Drop shadow under the tile.
 ctx.saveGState()
 ctx.setShadow(offset: CGSize(width: 0, height: -14), blur: 34, color: color(0, 0, 0, 0.45))
-ctx.addPath(shape); ctx.setFillColor(color(0.03, 0.03, 0.04)); ctx.fillPath()
+ctx.addPath(shape); ctx.setFillColor(color(0.08, 0.08, 0.09)); ctx.fillPath()
 ctx.restoreGState()
 
-// 2. Tile: deep near-black vertical gradient.
+// 2. Tile: graphite, lighter at the top so the black notch reads as an object.
 ctx.saveGState()
 ctx.addPath(shape); ctx.clip()
-let bg = CGGradient(colorsSpace: cs, colors: [color(0.105, 0.105, 0.13), color(0.02, 0.02, 0.028)] as CFArray,
+let bg = CGGradient(colorsSpace: cs, colors: [color(0.22, 0.22, 0.24), color(0.10, 0.10, 0.11)] as CFArray,
                     locations: [0, 1])!
 ctx.drawLinearGradient(bg, start: CGPoint(x: 0, y: body.maxY), end: CGPoint(x: 0, y: body.minY), options: [])
 
-let center = CGPoint(x: S / 2, y: S / 2)
-// 3. Warm ambient bloom behind the ring.
-let bloom = CGGradient(colorsSpace: cs, colors: [color(1, 0.72, 0.32, 0.30), color(1, 0.6, 0.25, 0.10), color(1, 0.6, 0.2, 0)] as CFArray,
-                       locations: [0, 0.55, 1])!
-ctx.drawRadialGradient(bloom, startCenter: center, startRadius: 150, endCenter: center, endRadius: 420, options: [])
+// 3. The notch: black glass hanging from the top edge, continuous bottom corners, flared shoulders.
+let nw: CGFloat = 500, nh: CGFloat = 330, r: CGFloat = 104, flare: CGFloat = 40
+let nx = S / 2 - nw / 2, top = body.maxY + 2, bottom = top - 2 - nh
+let notch = CGMutablePath()
+notch.move(to: CGPoint(x: nx - flare, y: top))
+notch.addQuadCurve(to: CGPoint(x: nx, y: top - flare), control: CGPoint(x: nx, y: top))
+notch.addLine(to: CGPoint(x: nx, y: bottom + r))
+notch.addCurve(to: CGPoint(x: nx + r, y: bottom), control1: CGPoint(x: nx, y: bottom + r * 0.35), control2: CGPoint(x: nx + r * 0.35, y: bottom))
+notch.addLine(to: CGPoint(x: nx + nw - r, y: bottom))
+notch.addCurve(to: CGPoint(x: nx + nw, y: bottom + r), control1: CGPoint(x: nx + nw - r * 0.35, y: bottom), control2: CGPoint(x: nx + nw, y: bottom + r * 0.35))
+notch.addLine(to: CGPoint(x: nx + nw, y: top - flare))
+notch.addQuadCurve(to: CGPoint(x: nx + nw + flare, y: top), control: CGPoint(x: nx + nw, y: top))
+notch.closeSubpath()
+ctx.saveGState()
+ctx.setShadow(offset: CGSize(width: 0, height: -18), blur: 48, color: color(0, 0, 0, 0.55))
+ctx.addPath(notch); ctx.setFillColor(color(0, 0, 0)); ctx.fillPath()
 ctx.restoreGState()
 
-// 4. The halo ring: layered glow, then a crisp gradient-filled stroke.
-let ringR: CGFloat = 236, ringW: CGFloat = 38
-let ring = CGPath(ellipseIn: CGRect(x: center.x - ringR, y: center.y - ringR, width: 2 * ringR, height: 2 * ringR), transform: nil)
-for (blur, alpha) in [(90.0, 0.55), (40.0, 0.7), (14.0, 0.8)] as [(CGFloat, CGFloat)] {
+// 4. Words as bars: said (dim), now (lit, with bloom), ahead (half). Two lines.
+func bar(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ alpha: CGFloat, glow: Bool = false) {
+    let h: CGFloat = 44
+    let p = CGPath(roundedRect: CGRect(x: x, y: y, width: w, height: h), cornerWidth: h / 2, cornerHeight: h / 2, transform: nil)
     ctx.saveGState()
-    ctx.setShadow(offset: .zero, blur: blur, color: color(1, 0.70, 0.30, alpha))
-    ctx.addPath(ring); ctx.setLineWidth(ringW); ctx.setStrokeColor(color(1, 0.78, 0.42, 0.9)); ctx.strokePath()
+    if glow { ctx.setShadow(offset: .zero, blur: 36, color: color(1, 1, 1, 0.75)) }
+    ctx.addPath(p); ctx.setFillColor(color(1, 1, 1, alpha)); ctx.fillPath()
     ctx.restoreGState()
 }
-ctx.saveGState()
-ctx.addPath(ring); ctx.setLineWidth(ringW); ctx.replacePathWithStrokedPath(); ctx.clip()
-let ringGrad = CGGradient(colorsSpace: cs, colors: [color(1, 0.97, 0.88), color(1, 0.82, 0.48), color(0.98, 0.58, 0.22)] as CFArray,
-                          locations: [0, 0.5, 1])!
-ctx.drawLinearGradient(ringGrad, start: CGPoint(x: center.x - 120, y: center.y + ringR + ringW),
-                       end: CGPoint(x: center.x + 120, y: center.y - ringR - ringW), options: [])
-ctx.restoreGState()
-// Thin bright inner edge for a "lit" look.
-ctx.saveGState()
-let innerR = ringR - ringW / 2 + 3
-ctx.addEllipse(in: CGRect(x: center.x - innerR, y: center.y - innerR, width: 2 * innerR, height: 2 * innerR))
-ctx.setLineWidth(3); ctx.setStrokeColor(color(1, 0.98, 0.92, 0.55)); ctx.strokePath()
-ctx.restoreGState()
+let left = nx + 56
+let line1 = bottom + 170, line2 = bottom + 80
+bar(left, line1, 96, 0.26)
+bar(left + 116, line1, 130, 1, glow: true)
+bar(left + 266, line1, 122, 0.6)
+bar(left, line2, 168, 0.6)
+bar(left + 188, line2, 200, 0.6)
 
-// 5. Camera lens: dark glass with a barrel ring and a specular glint.
-let lensR: CGFloat = 78
+// 5. Tally: the only colour.
+let tally = CGRect(x: nx + 58, y: top - 92, width: 28, height: 28)
 ctx.saveGState()
-ctx.setShadow(offset: CGSize(width: 0, height: -6), blur: 20, color: color(0, 0, 0, 0.8))
-ctx.addEllipse(in: CGRect(x: center.x - lensR - 10, y: center.y - lensR - 10, width: 2 * lensR + 20, height: 2 * lensR + 20))
-ctx.setFillColor(color(0.09, 0.09, 0.11)); ctx.fillPath()
+ctx.setShadow(offset: .zero, blur: 18, color: color(1, 0.23, 0.18, 0.8))
+ctx.addEllipse(in: tally); ctx.setFillColor(color(1, 0.23, 0.18)); ctx.fillPath()
 ctx.restoreGState()
-ctx.saveGState()
-ctx.addEllipse(in: CGRect(x: center.x - lensR, y: center.y - lensR, width: 2 * lensR, height: 2 * lensR)); ctx.clip()
-let glass = CGGradient(colorsSpace: cs, colors: [color(0.16, 0.19, 0.30), color(0.04, 0.05, 0.09), color(0, 0, 0)] as CFArray,
-                       locations: [0, 0.6, 1])!
-ctx.drawRadialGradient(glass, startCenter: CGPoint(x: center.x - 28, y: center.y + 30), startRadius: 0,
-                       endCenter: center, endRadius: lensR, options: [.drawsAfterEndLocation])
-// Inner aperture.
-ctx.addEllipse(in: CGRect(x: center.x - 30, y: center.y - 30, width: 60, height: 60))
-ctx.setFillColor(color(0.01, 0.01, 0.02, 0.9)); ctx.fillPath()
-// Warm reflection of the ring at the bottom of the glass.
-let refl = CGGradient(colorsSpace: cs, colors: [color(1, 0.7, 0.3, 0.35), color(1, 0.7, 0.3, 0)] as CFArray, locations: [0, 1])!
-ctx.drawRadialGradient(refl, startCenter: CGPoint(x: center.x + 16, y: center.y - 56), startRadius: 0,
-                       endCenter: CGPoint(x: center.x + 16, y: center.y - 56), endRadius: 48, options: [])
 ctx.restoreGState()
-// Specular glint.
-ctx.addEllipse(in: CGRect(x: center.x - 42, y: center.y + 16, width: 24, height: 18))
-ctx.setFillColor(color(1, 1, 1, 0.75)); ctx.fillPath()
-ctx.addEllipse(in: CGRect(x: center.x - 12, y: center.y + 36, width: 8, height: 6))
-ctx.setFillColor(color(1, 1, 1, 0.4)); ctx.fillPath()
 
 // 6. Hairline highlight along the tile edge (top brighter).
 ctx.saveGState()
