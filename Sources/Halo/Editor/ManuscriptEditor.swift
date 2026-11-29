@@ -455,6 +455,18 @@ struct ManuscriptEditor<Header: View>: NSViewRepresentable {
         tv.liveParagraph = liveParagraph
         tv.leftOffParagraph = leftOffParagraph
         tv.pointStatuses = pointStatuses
+        // While live, the page is something you glance at, not proofread: no spelling or grammar marks.
+        // The user's own choice (Edit ▸ Spelling) comes back when the session ends.
+        let live = liveParagraph != nil || pointStatuses != nil
+        if live, c.spellingBeforeLive == nil {
+            c.spellingBeforeLive = (tv.isContinuousSpellCheckingEnabled, tv.isGrammarCheckingEnabled)
+            tv.isContinuousSpellCheckingEnabled = false
+            tv.isGrammarCheckingEnabled = false
+        } else if !live, let saved = c.spellingBeforeLive {
+            c.spellingBeforeLive = nil
+            tv.isContinuousSpellCheckingEnabled = saved.spelling
+            tv.isGrammarCheckingEnabled = saved.grammar
+        }
         (tv.headerView as? NSHostingView<Header>)?.rootView = header()
     }
 
@@ -463,6 +475,8 @@ struct ManuscriptEditor<Header: View>: NSViewRepresentable {
         var parent: ManuscriptEditor
         weak var textView: ManuscriptTextView?
         var isEditing = false
+        /// Spelling / grammar settings to restore when the live session ends.
+        var spellingBeforeLive: (spelling: Bool, grammar: Bool)?
         private let undo = UndoManager()
 
         init(_ parent: ManuscriptEditor) { self.parent = parent }
