@@ -85,7 +85,8 @@ enum SecondarySnapshots {
                     return w
                 })
             }
-            for (name, r) in [("report-script", RehearsalReport.sample), ("report-points", RehearsalReport.sampleClean)] {
+            for (name, r) in [("report-script", RehearsalReport.sample), ("report-points", RehearsalReport.sampleClean),
+                              ("report-short", RehearsalReport.sampleShort)] {
                 j.append(Job(name: "\(name)-\(tag)") {
                     let w = RehearsalReportWindow.makeWindow()
                     w.appearance = appearance(dark)
