@@ -2,400 +2,243 @@ import AppKit
 import SwiftUI
 import HaloCore
 
-/// Home (DESIGN-v2 §7.2): the first screen of the main window. "Continue where you left off" on top, then
-/// every script as a sheet of paper. Built from `HomeMock`, wired to the real library.
+/// Home (DESIGN-v3): one column of scripts under the window notch. Typing anywhere filters (Raycast);
+/// ↑/↓ moves the selection, Return goes live, ⌘E or a double-click edits, ⌘N makes a new script, ⌘⌫ deletes.
+/// The notch itself is drawn by `MainRootView` (it stays put when the editor slides in); a still picture
+/// of Home (`interactive: false`, the launch animation) draws its own.
 struct HomeView: View {
-    /// False inside the launch animation: a still picture of Home (no hover, no keyboard, no frames).
+    /// False inside the launch animation: a still picture of Home (no hover, no keyboard).
     var interactive = true
-    /// Snapshot: draw the window notch open.
-    var notchOpen = false
-    /// False while the editor covers Home (it stays alive underneath): no focus, no shortcuts.
+    /// False while the editor covers Home: no focus, no shortcuts.
     var active = true
-    /// Snapshots: draw the window notch dropped open.
-    static var forceNotchOpen = false
 
     @ObservedObject private var store = HomeStore.shared
+    @ObservedObject private var state = EditorState.shared
     @ObservedObject private var progress = ReadingProgress.shared
-    @ObservedObject private var notes = ScriptNotes.shared
-    @ObservedObject private var sync = SlideSync.shared
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.homeHiddenSheet) private var hiddenSheet
-    @Environment(\.homeHiddenHero) private var hiddenHero
-
-    @State private var focusIndex: Int?
-    @State private var columns = 5
-    @State private var searching = false
-    @State private var query = ""
-    @FocusState private var searchFocused: Bool
-    @FocusState private var gridFocused: Bool
+    @FocusState private var focused: Bool
     @State private var dropTargeted = false
-    @State private var toast: (text: String, undo: () -> Void)?
-    @State private var toastTask: Task<Void, Never>?
 
     private let nav = MainNavigation.shared
-    private static let gap = CGSize(width: 22, height: 26)
+
+    /// The list column never gets wider than this; the open notch matches it.
+    static let maxColumn: CGFloat = 576
+    static func column(for width: CGFloat) -> CGFloat { min(maxColumn, max(320, width - 2 * 40)) }
+    /// Where the list starts: under the tallest notch (two lines of preview) and an 8 pt-grid gap.
+    static var listTop: CGFloat {
+        let notch = WindowNotch.band + PrompterText.height(lines: 2, size: WindowNotch.textSize) + WindowNotch.bottomInset
+        return ((notch + 24) / 8).rounded(.up) * 8
+    }
 
     var body: some View {
-        let cont = store.continueDoc
-        let scripts = filteredScripts
+        let scripts = filtered
         GeometryReader { geo in
+            let column = Self.column(for: geo.size.width)
             ZStack(alignment: .top) {
-                HaloColor.canvas
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical) {
-                        VStack(alignment: .leading, spacing: 44) {
-                            if query.isEmpty {
-                                if let cont { continueSection(cont, width: geo.size.width) }
-                                else { emptyHero(width: geo.size.width) }
-                            }
-                            scriptsSection(scripts)
-                        }
-                        .padding(.horizontal, 48)
-                        .padding(.top, 76)
-                        .padding(.bottom, 48)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .scrollIndicators(.automatic)
-                    .scrollDisabled(!interactive)
-                    .onChange(of: focusIndex) { _, i in
-                        guard let i, i >= 3, i - 3 < scripts.count else { return }
-                        proxy.scrollTo(scripts[i - 3].id, anchor: nil)
-                    }
-                    .onReceive(NotificationCenter.default.publisher(for: .haloHomeReveal)) { n in
-                        if let id = n.object as? UUID { proxy.scrollTo(id, anchor: nil) }
-                    }
+                HaloColor.window
+                list(scripts, column: column)
+                    .padding(.top, Self.listTop)
+                    .opacity(store.isLive ? 0.45 : 1)
+                    .animation(HaloMotion.ui, value: store.isLive)
+                if store.docs.isEmpty {
+                    let notch = WindowNotch.size(for: Self.notchState(store: store, query: "", progress: progress,
+                                                                      editing: false, dropTargeted: false),
+                                                 openWidth: column + 2 * NotchMetrics.shoulder, hover: false)
+                    emptyAction.padding(.top, notch.height + 16)
                 }
-                topBar(cont)
-                if let toast {
+                if !interactive {
+                    WindowNotch(state: Self.notchState(store: store, query: state.search, progress: progress,
+                                                       editing: false, dropTargeted: false),
+                                openWidth: column + 2 * NotchMetrics.shoulder, enabled: false)
+                }
+                if let d = state.lastDeleted, interactive {
                     VStack {
                         Spacer()
-                        UndoToast(text: toast.text) { toast.undo(); dismissToast() }
-                            .padding(.bottom, 22)
+                        UndoToast(text: "“\(d.doc.title.isEmpty ? "Untitled" : d.doc.title)” deleted") { ScriptActions.undoDelete() }
+                            .padding(.bottom, 24)
                     }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(.haloRise)
                 }
-                hiddenShortcuts(cont)
-            }
-            .onChange(of: geo.size.width, initial: true) { _, w in
-                columns = max(3, Int((w - 96 + Self.gap.width) / (SheetTile<EmptyView>.size.width + Self.gap.width)))
+                hiddenShortcuts(scripts)
             }
         }
         .ignoresSafeArea()
         .focusable(interactive && active)
-        .focused($gridFocused)
+        .focused($focused)
         .focusEffectDisabled()
         .onKeyPress(phases: .down) { press in interactive && active ? handleKey(press, scripts) : .ignored }
-        .onPasteCommand(of: [.plainText, .utf8PlainText]) { providers in pasteNewScript(providers) }
+        .onPasteCommand(of: [.plainText, .utf8PlainText]) { _ in pasteNewScript() }
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { IntegrationUI.handleDrop($0) }
+        .onChange(of: dropTargeted) { _, t in HomeDrop.shared.targeted = t }
         .onAppear {
             guard interactive else { return }
-            gridFocused = true
-            syncSelection(cont)
+            focused = active
+            ensureSelection(scripts)
         }
-        .onChange(of: cont?.id) { _, _ in syncSelection(cont) }
-        .onChange(of: active) { _, a in if a { gridFocused = true; syncSelection(cont) } }
-        .animation(HaloMotion.respecting(HaloMotion.settle), value: toast?.text)
+        .onChange(of: active) { _, a in if a { focused = true; ensureSelection(filtered) } }
+        .onChange(of: state.search) { _, _ in ensureSelection(filtered, preferFirst: true) }
+        .onChange(of: state.focusSearch) { _, f in
+            guard f else { return }
+            state.focusSearch = false
+            nav.showHome()
+            focused = true
+        }
+        .animation(HaloMotion.ui, value: state.lastDeleted?.doc.id)
         .environment(\.haloSnapshot, interactive ? envSnapshot : true)
     }
 
     @Environment(\.haloSnapshot) private var envSnapshot
 
-    // MARK: Top bar
+    // MARK: Notch
 
-    private func topBar(_ cont: ScriptDocument?) -> some View {
-        let s = cont.map(store.summary)
-        let leftOff = cont.flatMap { progress[$0.id]?.word } ?? 0
-        let lines = s?.nextLines(from: leftOff) ?? []
-        return ZStack(alignment: .top) {
-            if interactive { WindowDragStrip().frame(height: 52) }
-            HomeWindowNotch(lines: lines, lit: store.isLive, enabled: cont != nil && interactive,
-                            onGo: { if let cont { goLive(cont) } }, forceOpen: notchOpen || Self.forceNotchOpen)
-            HStack(spacing: 10) {
-                Spacer()
-                GlassEffectContainer(spacing: 10) {
-                    HStack(spacing: 10) {
-                        SharePill(hidden: store.hideFromShare) { InvisibilityCheck.runAndPresent() }
-                        if searching {
-                            HomeSearchField(text: $query, focus: $searchFocused) { closeSearch() }
-                                .transition(.opacity.combined(with: .scale(0.9, anchor: .trailing)))
-                        } else {
-                            GlassIconButton(symbol: "magnifyingglass", size: 30) { openSearch() }
-                                .help("Search scripts (⌘F)")
-                        }
-                        GlassIconButton(symbol: "gearshape", size: 30) {
-                            (NSApp.delegate as? AppDelegate)?.showSettings()
-                        }
-                        .help("Settings (⌘,)")
-                    }
-                }
-            }
-            .padding(.trailing, 14).padding(.top, 11)
-        }
-        .frame(maxWidth: .infinity, alignment: .top)
-    }
-
-    // MARK: Continue
-
-    private func heroPageWidth(_ width: CGFloat) -> CGFloat {
-        min(680, max(440, (width - 96 - 40) * 0.585))
-    }
-
-    private func continueSection(_ doc: ScriptDocument, width: CGFloat) -> some View {
-        let s = store.summary(doc)
-        let p = progress[doc.id]
-        let hero = s.heroLines(leftOffWord: p?.word)
-        let pageW = heroPageWidth(width)
-        let note = notes[doc.id]
-        let started = (p?.fraction ?? 0) > 0
-        return HStack(alignment: .top, spacing: 40) {
-            Button { nav.openEditor(id: doc.id, from: nav.heroFrame?.rect) } label: {
-                ScriptPage(lines: hero.lines, points: doc.mode == .points, leftOff: hero.mark, size: 18, padding: 32)
-                    .frame(width: pageW, height: 296)
-            }
-            .buttonStyle(HeroPageStyle())
-            .opacity(hiddenHero ? 0 : 1)
-            .help("Edit")
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(mainRootSpace)) } action: { r in
-                if interactive { nav.heroFrame = (doc.id, r) }
-            }
-            .contextMenu { scriptMenu(doc) }
-
-            VStack(alignment: .leading, spacing: 0) {
-                Text(started ? "Continue where you left off" : "Pick up where you were")
-                    .font(HaloType.sf(13, .medium))
-                    .foregroundStyle(started ? HaloColor.haloInk : HaloColor.inkSecondary)
-                    .padding(.bottom, 8)
-                Text(s.displayTitle).haloText(.headline).foregroundStyle(HaloColor.ink)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !note.isEmpty {
-                    Text(note).font(HaloType.sf(13)).foregroundStyle(HaloColor.inkSecondary)
-                        .lineLimit(1)
-                        .padding(.top, 5)
-                }
-                HStack(spacing: 28) {
-                    if doc.mode == .points {
-                        Readout("Points", "\(s.points.count)")
-                        Readout("Covered", "\(p?.covered ?? 0)")
-                    } else {
-                        Readout("Run time", s.runTime)
-                        Readout("Words", s.words.count.formatted())
-                        Readout("Read so far", "\(Int(((p?.fraction ?? 0) * 100).rounded()))%")
-                    }
-                }
-                .padding(.top, 24)
-                HStack(spacing: 10) {
-                    HomeGoLive(docID: doc.id) { goLive(doc) }
-                    Button("Edit") { nav.openEditor(id: doc.id, from: nav.heroFrame?.rect) }
-                        .buttonStyle(.haloSecondary)
-                }
-                .padding(.top, 28)
-                Spacer(minLength: 16)
-                statusLines
-            }
-            .frame(height: 296, alignment: .topLeading)
-            Spacer(minLength: 0)
-        }
-    }
-
-    @ViewBuilder
-    private var statusLines: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            if let app = store.slideApp {
-                if sync.isFollowing {
-                    StatusItem(symbol: "play.rectangle", text: "\(app.name) is open. Slides will follow along.", ok: true)
-                } else {
-                    HStack(spacing: 8) {
-                        StatusItem(symbol: "play.rectangle", text: "\(app.name) is open.")
-                        Button("Follow slides") { sync.start() }
-                            .buttonStyle(.plain)
-                            .font(HaloType.sf(12, .medium)).foregroundStyle(HaloColor.ink)
-                            .help("Show the current slide's presenter notes in the prompter")
-                    }
-                }
-            }
-            if let mic = store.micName {
-                StatusItem(symbol: "mic", text: mic)
-            }
-        }
-    }
-
-    /// No scripts at all: the hero is a blank sheet you can start typing on.
-    private func emptyHero(width: CGFloat) -> some View {
-        HStack(alignment: .top, spacing: 40) {
-            Button { newScript(.script) } label: {
-                VStack(alignment: .leading) {
-                    HStack(spacing: 0) {
-                        BlinkingCaret(height: 24)
-                        Text(" Start typing").font(HaloType.serif(18)).foregroundStyle(HaloColor.inkTertiary)
-                    }
-                    Spacer()
-                }
-                .padding(32)
-                .frame(width: heroPageWidth(width), height: 296, alignment: .topLeading)
-                .haloSurface(.page)
-            }
-            .buttonStyle(HeroPageStyle())
-            VStack(alignment: .leading, spacing: 0) {
-                Text("No scripts yet").haloText(.headline).foregroundStyle(HaloColor.ink)
-                Text("Paste a script, or type one. Halo will read along with you.")
-                    .font(HaloType.sf(13)).foregroundStyle(HaloColor.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 8)
-                HStack(spacing: 10) {
-                    Button("New script") { newScript(.script) }.buttonStyle(.haloPrimary)
-                    Button("Import…") { IntegrationUI.showImportPanel() }.buttonStyle(.haloSecondary)
-                }
-                .padding(.top, 24)
-                Spacer(minLength: 16)
-                statusLines
-            }
-            .frame(maxWidth: 360, alignment: .leading)
-            .frame(height: 296, alignment: .topLeading)
-            Spacer(minLength: 0)
-        }
-    }
-
-    // MARK: Scripts
-
-    private var filteredScripts: [ScriptDocument] {
-        let all = store.sortedDocs
+    /// What the window notch shows for this Home state.
+    static func notchState(store: HomeStore, query: String, progress: ReadingProgress, editing: Bool,
+                           dropTargeted: Bool) -> WindowNotchState {
+        if store.isLive { return .live }
+        if dropTargeted { return .message("Drop it here to make it a script.") }
+        if editing { return .closed }
+        if store.docs.isEmpty { return .message("Write something, then say it out loud.") }
         let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return all }
-        return all.filter { $0.title.localizedCaseInsensitiveContains(q) || $0.body.localizedCaseInsensitiveContains(q) }
-    }
-
-    private func scriptsSection(_ scripts: [ScriptDocument]) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .firstTextBaseline) {
-                if query.isEmpty {
-                    Text("Scripts").haloText(.title).foregroundStyle(HaloColor.ink)
-                } else {
-                    Text(scripts.isEmpty ? "Nothing matches “\(query)”" : "Matching “\(query)”")
-                        .haloText(.title).foregroundStyle(HaloColor.ink)
-                }
-                Spacer()
-                if store.docs.count > 1 { SortMenu(sort: $store.sort) }
-            }
-            let cols = Array(repeating: GridItem(.fixed(SheetTile<EmptyView>.size.width), spacing: Self.gap.width, alignment: .topLeading),
-                             count: columns)
-            LazyVGrid(columns: cols, alignment: .leading, spacing: Self.gap.height) {
-                if query.isEmpty {
-                    SheetTile(title: "New script", meta: "⌘N", focused: focusIndex == 0, action: { newScript(.script) }) {
-                        BlankPage(kind: .script)
-                    }
-                    SheetTile(title: "New talking points", meta: "⇧⌘N", focused: focusIndex == 1, action: { newScript(.points) }) {
-                        BlankPage(kind: .points)
-                    }
-                    SheetTile(title: "Import", meta: "Keynote, PowerPoint, Word, text", focused: focusIndex == 2, lift: false,
-                              action: { IntegrationUI.showImportPanel() }) {
-                        ImportWell(targeted: dropTargeted)
-                    }
-                    .help("Choose a file, or drop one here (⌘O)")
-                }
-                ForEach(Array(scripts.enumerated()), id: \.element.id) { i, d in
-                    scriptTile(d, index: i + (query.isEmpty ? 3 : 0))
-                }
-            }
+        if !q.isEmpty, !store.docs.contains(where: { matches($0, q) }) {
+            return .message("Nothing called “\(q)”.")
         }
-    }
-
-    private func scriptTile(_ d: ScriptDocument, index: Int) -> some View {
+        guard let id = store.selectedID, let d = store.docs.first(where: { $0.id == id }),
+              matches(d, query) else { return .closed }
         let s = store.summary(d)
-        return SheetTile(title: s.displayTitle, meta: s.meta(d.updatedAt), focused: focusIndex == index,
-                         action: { open(d) }) {
-            ScriptPage(lines: s.thumbLines, points: d.mode == .points)
-                .overlay(alignment: .topTrailing) {
-                    if store.liveID == d.id { HaloRing(lit: true, size: 10, lineWidth: 1.8).padding(10) }
-                }
+        if s.mode == .points {
+            guard !s.points.isEmpty else { return .closed }
+            // One point per line: the first one lit, the next one ahead.
+            let words = s.points.prefix(2).map { $0.split(separator: " ").map(String.init) }.joined(separator: ["\n"])
+            return .preview(id: id, words: Array(words), now: 0)
         }
-        .opacity(hiddenSheet == d.id && !hiddenHero ? 0 : 1)
-        .id(d.id)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(mainRootSpace)) } action: { r in
-            if interactive {
-                nav.sheetFrames[d.id] = CGRect(origin: r.origin, size: SheetTile<EmptyView>.size)
+        guard !s.words.isEmpty else { return .closed }
+        var now = 0
+        if let p = progress[id], !p.finished, p.word > 0, p.word < s.words.count { now = p.word }
+        // Enough words for two lines from `now` (and a little context before it on the same line).
+        let lo = max(0, now - 12), hi = min(s.words.count, now + 28)
+        return .preview(id: id, words: s.words[lo..<hi].map(\.display), now: now - lo)
+    }
+
+    // MARK: List
+
+    private var filtered: [ScriptDocument] {
+        store.sortedDocs.filter { Self.matches($0, state.search) }
+    }
+
+    static func matches(_ d: ScriptDocument, _ query: String) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return q.isEmpty || d.title.localizedCaseInsensitiveContains(q) || d.body.localizedCaseInsensitiveContains(q)
+    }
+
+    private func list(_ scripts: [ScriptDocument], column: CGFloat) -> some View {
+        VStack(spacing: 8) {
+            if !state.search.isEmpty {
+                filterLine(count: scripts.count)
+                    .frame(width: column)
+                    .transition(.haloRise)
+            }
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(scripts, id: \.id) { d in
+                            row(d).id(d.id)
+                        }
+                    }
+                    .frame(width: column)
+                    .padding(.bottom, 32)
+                    .frame(maxWidth: .infinity)
+                }
+                .scrollIndicators(.automatic)
+                .scrollDisabled(!interactive)
+                .onChange(of: store.selectedID) { _, id in
+                    guard let id, interactive else { return }
+                    withAnimation(HaloMotion.ui) { proxy.scrollTo(id, anchor: nil) }
+                }
             }
         }
-        .contextMenu { scriptMenu(d) }
+        .animation(HaloMotion.ui, value: state.search.isEmpty)
+    }
+
+    /// The query you're typing, above the list. Only there while you type.
+    private func filterLine(count: Int) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(HaloColor.ink3)
+            HStack(spacing: 1) {
+                Text(state.search).font(HaloFont.rowTitle).foregroundStyle(HaloColor.ink)
+                if interactive && active { BlinkingCaret(height: 18) }
+            }
+            Spacer(minLength: 8)
+        }
+        .padding(.horizontal, ScriptListRow.inset)
+        .frame(height: 32)
     }
 
     @ViewBuilder
-    private func scriptMenu(_ d: ScriptDocument) -> some View {
-        Button("Open") { open(d) }
-        Button(store.liveID == d.id ? "Stop" : "Go live") {
-            store.liveID == d.id ? AppModel.shared.stop() : goLive(d)
+    private func row(_ d: ScriptDocument) -> some View {
+        let stats = ScriptStats(d, wpm: AppModel.shared.deskWPM)
+        if state.renaming == d.id {
+            RenameField(title: d.title) { new in
+                if let new { AppModel.shared.renameDocument(d.id, to: new) }
+                state.renaming = nil
+                focused = true
+            }
+            .frame(height: ScriptListRow.height)
+        } else {
+            ScriptListRow(title: d.title, firstLine: stats.excerpt, duration: stats.isEmpty ? "" : stats.runTime,
+                          selected: store.selectedID == d.id, live: store.liveID == d.id)
+                .onTapGesture { select(d.id) }
+                .simultaneousGesture(TapGesture(count: 2).onEnded { edit(d) })
+                .contextMenu { menu(d) }
+                .allowsHitTesting(interactive)
         }
-        .disabled(store.summary(d).isEmpty)
+    }
+
+    @ViewBuilder
+    private func menu(_ d: ScriptDocument) -> some View {
+        Button(store.liveID == d.id ? "Stop" : "Go live") { goLive(d) }
+            .disabled(ScriptStats(d, wpm: AppModel.shared.deskWPM).isEmpty && store.liveID != d.id)
+        Button("Edit") { edit(d) }
         Divider()
-        Button("Rename…") { rename(d) }
-        Button("Duplicate") { AppModel.shared.duplicateDocument(d.id); syncSelection(store.continueDoc) }
+        Button("Rename") { select(d.id); state.renaming = d.id }
+        Button("Duplicate") { AppModel.shared.duplicateDocument(d.id) }
+        Button("Copy text") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(d.body, forType: .string)
+        }
         Divider()
-        Button("Delete", role: .destructive) { delete(d) }
+        Button("Delete", role: .destructive) { ScriptActions.delete(d.id) }
+    }
+
+    /// Empty library: the notch says the sentence; this is the one action under it.
+    private var emptyAction: some View {
+        Button("New script") { ScriptActions.newScript() }
+            .buttonStyle(.haloQuiet)
+            .haloArrive(store.docs.isEmpty)
     }
 
     // MARK: Actions
 
-    private func open(_ d: ScriptDocument) { nav.openEditor(id: d.id) }
+    private func select(_ id: UUID) {
+        if AppModel.shared.selectedID != id { AppModel.shared.selectedID = id }
+        focused = true
+    }
 
-    private func goLive(_ d: ScriptDocument) {
+    private func edit(_ d: ScriptDocument) { nav.openEditor(id: d.id) }
+
+    static func goLive(_ d: ScriptDocument) {
         let m = AppModel.shared
-        if store.liveID == d.id { m.stop(); return }
+        if m.isLive(d.id) { m.stop(); return }
+        guard !ScriptStats(d, wpm: m.deskWPM).isEmpty else { return }
         m.selectedID = d.id
         m.start(d)
         // Resume where you left off (unless that was the end).
-        if d.mode == .script, let p = progress[d.id], !p.finished, p.word > 0 { m.jump(toWord: p.word) }
+        if d.mode == .script, let p = ReadingProgress.shared[d.id], !p.finished, p.word > 0 { m.jump(toWord: p.word) }
     }
 
-    private func newScript(_ mode: PromptMode) {
-        let doc = AppModel.shared.newDocument(title: "", mode: mode)
-        nav.openEditor(id: doc.id)
-    }
+    private func goLive(_ d: ScriptDocument) { Self.goLive(d) }
 
-    private func delete(_ d: ScriptDocument) {
-        let m = AppModel.shared
-        if m.isLive(d.id) { m.stop() }
-        guard let removed = m.removeDocument(d.id) else { return }
-        let restore = {
-            m.restoreDocument(removed.doc, at: removed.index)
-        }
-        if let um = MainWindow.window?.undoManager {
-            um.registerUndo(withTarget: m) { _ in MainActor.assumeIsolated { restore() } }
-            um.setActionName("Delete Script")
-        }
-        let name = removed.doc.title.isEmpty ? "Untitled" : removed.doc.title
-        toastTask?.cancel()
-        toast = ("“\(name)” deleted", {
-            if let um = MainWindow.window?.undoManager, um.canUndo, um.undoActionName == "Delete Script" { um.undo() }
-            else { restore() }
-        })
-        toastTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(5))
-            if !Task.isCancelled { dismissToast() }
-        }
-    }
-
-    private func dismissToast() {
-        toastTask?.cancel()
-        toast = nil
-    }
-
-    private func rename(_ d: ScriptDocument) {
-        let a = NSAlert()
-        a.messageText = "Rename script"
-        let f = NSTextField(string: d.title)
-        f.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
-        f.placeholderString = "Untitled"
-        a.accessoryView = f
-        a.addButton(withTitle: "Rename")
-        a.addButton(withTitle: "Cancel")
-        a.window.initialFirstResponder = f
-        guard let w = MainWindow.window else { return }
-        a.beginSheetModal(for: w) { r in
-            if r == .alertFirstButtonReturn { AppModel.shared.renameDocument(d.id, to: f.stringValue) }
-        }
-    }
-
-    private func pasteNewScript(_ providers: [NSItemProvider]) {
+    private func pasteNewScript() {
         guard nav.isHome, let text = NSPasteboard.general.string(forType: .string) else { return }
         let body = PasteCleaner.clean(text)
         guard !body.isEmpty else { return }
@@ -403,115 +246,75 @@ struct HomeView: View {
         nav.openEditor(id: doc.id)
     }
 
-    /// ⌘↩ (the menu's Go live) acts on the selected script: on Home that's the Continue script.
-    private func syncSelection(_ cont: ScriptDocument?) {
-        guard interactive, nav.isHome, let cont else { return }
-        if AppModel.shared.selectedID != cont.id { AppModel.shared.selectedID = cont.id }
-    }
-
-    private func openSearch() {
-        withAnimation(HaloMotion.respecting(HaloMotion.snap)) { searching = true }
-        DispatchQueue.main.async { searchFocused = true }
-    }
-
-    private func closeSearch() {
-        withAnimation(HaloMotion.respecting(HaloMotion.snap)) { searching = false }
-        query = ""
-        gridFocused = true
+    /// Keep something selected in the visible list, so the notch always has a script to preview.
+    private func ensureSelection(_ scripts: [ScriptDocument], preferFirst: Bool = false) {
+        guard interactive, active, !scripts.isEmpty else { return }
+        let cur = AppModel.shared.selectedID
+        // Typing a query selects the top match (Raycast); otherwise keep the selection while it's visible.
+        let top = preferFirst && !state.search.isEmpty
+        if top || cur == nil || !scripts.contains(where: { $0.id == cur }) {
+            AppModel.shared.selectedID = scripts[0].id
+        }
     }
 
     // MARK: Keyboard
 
-    /// Shortcuts that aren't in the menu bar (⇧⌘N, ⌘F, ⌘O also works from the File menu).
-    private func hiddenShortcuts(_ cont: ScriptDocument?) -> some View {
+    /// ⌘E edits the selection. (⌘N, ⌘↩, ⌘. and ⌘O live in the main menu.)
+    private func hiddenShortcuts(_ scripts: [ScriptDocument]) -> some View {
         ZStack {
-            Button("") { newScript(.points) }.keyboardShortcut("n", modifiers: [.command, .shift])
-            Button("") { openSearch() }.keyboardShortcut("f", modifiers: .command)
+            Button("") { if let d = scripts.first(where: { $0.id == store.selectedID }) { edit(d) } }
+                .keyboardShortcut("e", modifiers: .command)
+            Button("") { if let id = store.selectedID { ScriptActions.delete(id) } }
+                .keyboardShortcut(.delete, modifiers: .command)
         }
         .opacity(0)
         .frame(width: 0, height: 0)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .disabled(!interactive || !active)
+        .disabled(!interactive || !active || state.renaming != nil)
     }
 
     private func handleKey(_ press: KeyPress, _ scripts: [ScriptDocument]) -> KeyPress.Result {
-        guard press.modifiers.subtracting([.numericPad, .function]).isEmpty else { return .ignored }
-        let first = query.isEmpty ? 0 : 3
-        let count = 3 + scripts.count
+        guard state.renaming == nil else { return .ignored }
+        let mods = press.modifiers.subtracting([.numericPad, .capsLock])
+        guard mods.isEmpty || mods == .shift else { return .ignored }
         func move(_ d: Int) -> KeyPress.Result {
-            guard let cur = focusIndex else { focusIndex = scripts.isEmpty ? first : 3; return .handled }
-            let next = cur + d
-            if next >= first, next < count { focusIndex = next }
+            guard !scripts.isEmpty else { return .handled }
+            let i = scripts.firstIndex { $0.id == store.selectedID } ?? (d > 0 ? -1 : scripts.count)
+            AppModel.shared.selectedID = scripts[max(0, min(scripts.count - 1, i + d))].id
             return .handled
         }
         switch press.key {
-        case .leftArrow: return move(-1)
-        case .rightArrow: return move(1)
-        case .upArrow: return move(-columns)
-        case .downArrow: return move(columns)
-        case .return, .space:
-            guard let i = focusIndex else { return .ignored }
-            switch i {
-            case 0: newScript(.script)
-            case 1: newScript(.points)
-            case 2: IntegrationUI.showImportPanel()
-            default: if i - 3 < scripts.count { open(scripts[i - 3]) }
-            }
-            return .handled
-        case .delete, .deleteForward:
-            guard let i = focusIndex, i >= 3, i - 3 < scripts.count else { return .ignored }
-            delete(scripts[i - 3])
-            focusIndex = min(i, count - 2)
+        case .upArrow: return move(-1)
+        case .downArrow: return move(1)
+        case .return:
+            if let d = scripts.first(where: { $0.id == store.selectedID }) { goLive(d) }
             return .handled
         case .escape:
-            if searching { closeSearch(); return .handled }
-            if focusIndex != nil { focusIndex = nil; return .handled }
+            if !state.search.isEmpty { state.search = ""; return .handled }
+            return .ignored
+        case .delete:
+            if !state.search.isEmpty { state.search.removeLast(); return .handled }
             return .ignored
         default:
-            return .ignored
+            let c = press.characters
+            guard !c.isEmpty, c.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
+                  c.unicodeScalars.first.map({ $0.value < 0xF700 || $0.value > 0xF8FF }) ?? false else { return .ignored }
+            if state.search.isEmpty && c == " " { return .ignored }
+            state.search += c
+            return .handled
         }
     }
 }
 
-extension Notification.Name {
-    /// Scroll Home so the sheet with this id (object: UUID) is visible (before the reverse zoom).
-    static let haloHomeReveal = Notification.Name("halo.home.reveal")
+/// Whether a file is being dragged over Home (the root's notch says "Drop it here…").
+@MainActor
+final class HomeDrop: ObservableObject {
+    static let shared = HomeDrop()
+    @Published var targeted = false
 }
 
-// MARK: - Small pieces
-
-/// Go live for the hero. Observes the model only here, so the elapsed time ticking doesn't re-render Home.
-private struct HomeGoLive: View {
-    @ObservedObject private var model = AppModel.shared
-    var docID: UUID
-    var action: () -> Void
-    var body: some View {
-        GoLiveButton(isLive: model.isLive(docID), elapsed: model.elapsed, action: action)
-            .help(model.isLive(docID) ? "Stop (⌘.)" : "Go live (⌘↩)")
-    }
-}
-
-/// The hero page: lifts a little on hover like the sheets.
-private struct HeroPageStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { HeroBody(configuration: configuration) }
-    private struct HeroBody: View {
-        let configuration: Configuration
-        @State private var hover = false
-        @Environment(\.colorScheme) private var scheme
-        var body: some View {
-            configuration.label
-                .shadow(color: .black.opacity(hover ? (scheme == .dark ? 0.45 : 0.10) : 0), radius: hover ? 18 : 6, y: hover ? 8 : 2)
-                .offset(y: hover && !configuration.isPressed ? -2 : 0)
-                .scaleEffect(configuration.isPressed ? 0.995 : 1)
-                .animation(HaloMotion.respecting(HaloMotion.snap), value: hover)
-                .animation(configuration.isPressed ? nil : HaloMotion.respecting(HaloMotion.snap), value: configuration.isPressed)
-                .onHover { hover = $0 }
-        }
-    }
-}
-
-/// A text caret that blinks like the system's (empty-library hero).
+/// A text caret that blinks like the system's.
 struct BlinkingCaret: View {
     var height: CGFloat
     var body: some View {

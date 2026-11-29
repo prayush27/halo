@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// Halo v2 components ("Eyeline"). Rules these follow (DESIGN-v2.md §4):
+// Halo components. v3 ("Black Glass", DESIGN-v3.md) restyles these v2 pieces: no gold, no pills. Rules these follow (DESIGN-v2.md §4):
 //   • Native first: if macOS has the control, wrap it (Toggle → .switch, menus, pickers) rather than fake it.
 //   • No fake hardware: no keycaps, lamps, bezels or bevels. Shortcuts are plain "⌘↩" text.
 //   • Sentence case everywhere. No uppercase, no letter-spaced labels, no mono font.
@@ -11,19 +11,19 @@ import SwiftUI
 
 // MARK: - Live dot (was: TallyLight)
 
-/// v2: a small halo. Idle it is a hollow ring in tertiary ink; live it fills with halo gold and glows.
-/// Kept under the v1 name `TallyLight`.
+/// v3: the live dot. Idle it is a hollow ring in tertiary ink; live it is the 6 pt tally red (#FF3B2F),
+/// the only colour in Halo. Kept under the v1 name `TallyLight`.
 struct TallyLight: View {
     var isLive: Bool
     var size: CGFloat = 10
 
     var body: some View {
         ZStack {
-            Circle().strokeBorder(isLive ? HaloColor.halo : HaloColor.inkTertiary, lineWidth: max(1.2, size * 0.16))
-            Circle().fill(HaloColor.halo).padding(size * 0.26).opacity(isLive ? 1 : 0)
+            Circle().strokeBorder(HaloColor.inkTertiary, lineWidth: max(1.2, size * 0.14)).opacity(isLive ? 0 : 1)
+            Circle().fill(HaloColor.tally).padding(size * 0.2).opacity(isLive ? 1 : 0)
         }
         .frame(width: size, height: size)
-        .shadow(color: HaloColor.haloGlow.opacity(isLive ? 0.75 : 0), radius: isLive ? size * 0.6 : 0)
+        .shadow(color: HaloColor.tally.opacity(isLive ? 0.5 : 0), radius: isLive ? size * 0.4 : 0)
         .animation(isLive ? HaloMotion.ignite : HaloMotion.cool, value: isLive)
         .accessibilityLabel(isLive ? "Live" : "Not live")
     }
@@ -103,7 +103,7 @@ struct GoLiveButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 9) {
-                HaloRing(lit: isLive, size: 15, lineWidth: 2.2)
+                if isLive { TallyDot() }
                 if isLive {
                     Text(HaloFormat.timecode(elapsed)).font(HaloType.numeric(13, .semibold))
                         .contentTransition(.numericText())
@@ -182,7 +182,7 @@ struct HaloButtonStyle: ButtonStyle {
 
         var body: some View {
             let pressed = configuration.isPressed
-            let shape = RoundedRectangle(cornerRadius: compact ? HaloRadius.control - 1 : 100, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: compact ? HaloRadius.control - 1 : HaloRadius.control, style: .continuous)
             configuration.label
                 .font(HaloType.sf(compact ? 12 : 13, kind == .primary || kind == .cue ? .semibold : .medium))
                 .foregroundStyle(foreground)
@@ -292,7 +292,6 @@ struct HaloToggleStyle: ToggleStyle {
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .labelsHidden()
-                .tint(HaloColor.ink)
         }
     }
 }

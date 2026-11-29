@@ -187,38 +187,49 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
     }
 
-    /// The ring as a menu-item image: lit = halo gold (not a template), unlit = template outline.
+    /// Live mark for menu items: the tally dot while live (not a template), a template outline otherwise.
     static func ring(lit: Bool, size: CGFloat) -> NSImage {
         let img = NSImage(size: NSSize(width: size, height: size), flipped: false) { r in
-            let ring = NSBezierPath(ovalIn: r.insetBy(dx: size * 0.14, dy: size * 0.14))
-            ring.lineWidth = max(1.4, size * 0.13)
-            (lit ? NSColor(hex: 0xFFB929) : NSColor.black).setStroke()
-            ring.stroke()
+            if lit {
+                HaloColor.tallyNS.setFill()
+                NSBezierPath(ovalIn: r.insetBy(dx: size * 0.25, dy: size * 0.25)).fill()
+            } else {
+                let ring = NSBezierPath(ovalIn: r.insetBy(dx: size * 0.2, dy: size * 0.2))
+                ring.lineWidth = max(1.2, size * 0.1)
+                NSColor.black.setStroke()
+                ring.stroke()
+            }
             return true
         }
         img.isTemplate = !lit
         return img
     }
 
-    /// Menu bar icon: a ring around a lens. Idle it is a template (follows the menu bar); live the ring lights
-    /// halo gold. Live is never red.
+    /// Menu bar icon (DESIGN-v3): a notch outline, as a template so it follows the menu bar. While live, a
+    /// small tally-red dot sits at its lower right (then the image is not a template, so the dot stays red).
     static func icon(live: Bool) -> NSImage {
-        let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { r in
-            let ringRect = r.insetBy(dx: 2.8, dy: 2.8)
-            let lens = NSRect(x: r.midX - 2.2, y: r.midY - 2.2, width: 4.4, height: 4.4)
-            let ring = NSBezierPath(ovalIn: ringRect)
+        let img = NSImage(size: NSSize(width: 20, height: 16), flipped: true) { _ in
+            // The notch hanging from a top rule: concave shoulders, rounded bottom corners.
+            let top: CGFloat = 3.5, bottom: CGFloat = 11.5, l: CGFloat = 5, r: CGFloat = 15, s: CGFloat = 1.6, br: CGFloat = 3
+            let p = NSBezierPath()
+            p.move(to: NSPoint(x: 1.5, y: top))
+            p.line(to: NSPoint(x: l - s, y: top))
+            p.curve(to: NSPoint(x: l, y: top + s), controlPoint1: NSPoint(x: l - s * 0.4, y: top), controlPoint2: NSPoint(x: l, y: top + s * 0.6))
+            p.line(to: NSPoint(x: l, y: bottom - br))
+            p.curve(to: NSPoint(x: l + br, y: bottom), controlPoint1: NSPoint(x: l, y: bottom - br * 0.45), controlPoint2: NSPoint(x: l + br * 0.45, y: bottom))
+            p.line(to: NSPoint(x: r - br, y: bottom))
+            p.curve(to: NSPoint(x: r, y: bottom - br), controlPoint1: NSPoint(x: r - br * 0.45, y: bottom), controlPoint2: NSPoint(x: r, y: bottom - br * 0.45))
+            p.line(to: NSPoint(x: r, y: top + s))
+            p.curve(to: NSPoint(x: r + s, y: top), controlPoint1: NSPoint(x: r, y: top + s * 0.6), controlPoint2: NSPoint(x: r + s * 0.4, y: top))
+            p.line(to: NSPoint(x: 18.5, y: top))
+            p.lineWidth = 1.5
+            p.lineCapStyle = .round
+            p.lineJoinStyle = .round
+            (live ? NSColor.labelColor : NSColor.black).setStroke()
+            p.stroke()
             if live {
-                ring.lineWidth = 2.4
-                NSColor(hex: 0xFFC94D).setStroke()
-                ring.stroke()
-                NSColor(hex: 0xFFC94D).setFill()
-                NSBezierPath(ovalIn: lens).fill()
-            } else {
-                ring.lineWidth = 1.8
-                NSColor.black.setStroke()
-                ring.stroke()
-                NSColor.black.setFill()
-                NSBezierPath(ovalIn: lens).fill()
+                HaloColor.tallyNS.setFill()
+                NSBezierPath(ovalIn: NSRect(x: 8.25, y: 5.75, width: 3.5, height: 3.5)).fill()
             }
             return true
         }
@@ -245,7 +256,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     @objc func toggleSlides() { SlideSync.shared.toggle() }
     @objc func importScript() { IntegrationUI.showImportPanel() }
     @objc func checkHidden() {
-        if NSApp.windows.contains(where: { $0.isVisible && $0.contentView?.firstManuscript != nil }) {
+        if MainWindow.window?.isVisible == true {
             openHalo()
             HiddenCheck.shared.run()
         } else {

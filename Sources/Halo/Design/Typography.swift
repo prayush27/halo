@@ -2,7 +2,7 @@ import AppKit
 import CoreText
 import SwiftUI
 
-// Typography v2: Apple's own faces, used with care. Nothing is bundled.
+// Typography v3: system faces only (SF Pro Text/Display/Rounded; New York only as an optional editor face).
 //
 //   SF Pro (system)          the interface. Text/Display optical sizes switch automatically at 20 pt.
 //   SF Pro Expanded          the voice: wordmark, home title, big numbers. Sparingly (≤ 1 per screen).
@@ -140,82 +140,110 @@ enum HaloType {
     static func mono(_ size: CGFloat, _ weight: Weight = .regular) -> Font { Font(nsMono(size, weight)) }
 }
 
-/// The type scale. Apply with `.haloText(.title)`; it sets font, tracking and leading together.
+// MARK: - v3 type roles
+
+/// DESIGN-v3 type roles. All system faces; the scale has big jumps (96 / 22 / 15 / 13) and nothing between.
+///
+///   HaloFont.prompter(26)   SF Pro Display Medium, tracking −0.4, line height 1.18. The script in the notch.
+///   HaloFont.title          SF Pro Display Semibold 22, tracking −0.3. Window / script title.
+///   HaloFont.rowTitle       SF Pro Semibold 15. List row title.
+///   HaloFont.body           SF Pro Text 13. Body / UI.
+///   HaloFont.secondary      SF Pro Text 12 (colour it `ink2`).
+///   HaloFont.editor         SF Pro Text 17, line height 1.5. The writing surface.
+///   HaloFont.hero(96)       SF Pro Rounded Semibold, tabular digits. One per screen at most.
+///   HaloFont.duration       SF Pro Text 13, tabular digits (colour it `ink2`).
+enum HaloFont {
+    static let titleTracking: CGFloat = -0.3
+    static let prompterTracking: CGFloat = -0.4
+    static let prompterLineHeight: CGFloat = 1.18
+    static let editorLineHeight: CGFloat = 1.5
+
+    static func nsPrompter(_ size: CGFloat = 26) -> NSFont { NSFont.systemFont(ofSize: size, weight: .medium) }
+    static func prompter(_ size: CGFloat = 26) -> Font { Font(nsPrompter(size)) }
+    /// Extra space between lines so a line of `size` pt text is `prompterLineHeight × size` tall.
+    static func prompterLineSpacing(_ size: CGFloat = 26) -> CGFloat {
+        let f = nsPrompter(size)
+        return max(0, size * prompterLineHeight - (f.ascender - f.descender + f.leading))
+    }
+
+    static let nsTitle = NSFont.systemFont(ofSize: 22, weight: .semibold)
+    static let title = Font(nsTitle)
+    static let rowTitle = Font(NSFont.systemFont(ofSize: 15, weight: .semibold))
+    static let body = Font(NSFont.systemFont(ofSize: 13))
+    static let bodyStrong = Font(NSFont.systemFont(ofSize: 13, weight: .semibold))
+    static let secondary = Font(NSFont.systemFont(ofSize: 12))
+    static let nsEditor = NSFont.systemFont(ofSize: 17)
+    static let editor = Font(nsEditor)
+    static let duration = Font(HaloType.nsNumeric(13))
+
+    static func hero(_ size: CGFloat = 96) -> Font {
+        Font(HaloType.nsDesign(.rounded, size, .semibold)).monospacedDigit()
+    }
+}
+
+/// The type scale for older call sites. Apply with `.haloText(.title)`; it sets font, tracking and leading.
+/// v3 folds the v2 styles onto the four v3 sizes (22 / 15 / 13 / 12) plus the editor's 17 and the hero number.
 /// Every label is sentence case. Nothing is uppercased, nothing is letter-spaced open.
 enum HaloTextStyle {
-    /// SF Pro Expanded Semibold 30. The single "voice" line on a screen: wordmark, onboarding scene line.
+    /// v3: the title role (SF Pro Display Semibold 22).
     case voice
-    /// SF Pro Bold 34. Window-level headline (onboarding, report verdict).
+    /// v3: the title role (SF Pro Display Semibold 22).
     case hero
-    /// SF Pro Bold 26. Screen title ("Scripts" on Home, settings pane title).
+    /// v3: the title role (SF Pro Display Semibold 22).
     case headline
-    /// SF Pro Bold 20. Section titles, empty-state line.
+    /// v3: row title (SF Pro Semibold 15). Section titles, empty-state line.
     case title
-    /// New York Bold 30. The script's title, on its own page.
+    /// v3: the script's title (SF Pro Display Semibold 22).
     case pageTitle
-    /// SF Pro Semibold 15. Group headings in settings/report.
+    /// SF Pro Semibold 15.
     case heading
     /// SF Pro 13. Default interface text.
     case body
     /// SF Pro Semibold 13. Row titles, button labels.
     case bodyStrong
-    /// SF Pro 11.5. Captions, metadata, help.
+    /// SF Pro 12. Captions, metadata, help.
     case caption
-    /// v1 "slate" (uppercase mono micro-label) is retired: now a sentence-case SF Pro Medium 11.5 caption.
+    /// v1 "slate" is retired: a plain sentence-case SF Pro 12 caption.
     case slate
-    /// SF Pro Semibold 15, tabular digits. A number that matters (run time, words, pace).
+    /// SF Pro Semibold 15, tabular digits.
     case readout
-    /// SF Pro Expanded Semibold 34, tabular digits. One big number (report, countdown).
+    /// SF Pro Rounded Semibold 64, tabular digits. One big number.
     case bigNumber
-    /// SF Pro 11.5, tabular digits. Small numbers inline with text.
+    /// SF Pro 12, tabular digits.
     case numeric
-    /// New York 19, 1.5 leading. The script.
+    /// SF Pro Text 17, 1.5 line height. The script.
     case manuscript
-    /// New York Italic 19. [Directions] inside a script.
+    /// Same face as the script (colour it `ink3`). Never italic serif.
     case direction
-    /// New York 13.5. First lines of a script on a page thumbnail.
+    /// SF Pro 13. First lines of a script.
     case excerpt
 
     var font: Font {
         switch self {
-        case .voice: HaloType.expanded(30, .semibold)
-        case .hero: HaloType.sf(34, .bold)
-        case .headline: HaloType.sf(26, .bold)
-        case .title: HaloType.sf(20, .bold)
-        case .pageTitle: HaloType.serif(30, .bold)
-        case .heading: HaloType.sf(15, .semibold)
-        case .body: HaloType.sf(13)
-        case .bodyStrong: HaloType.sf(13, .semibold)
-        case .caption: HaloType.sf(11.5)
-        case .slate: HaloType.sf(11.5, .medium)
+        case .voice, .hero, .headline, .pageTitle: HaloFont.title
+        case .title, .heading: HaloFont.rowTitle
+        case .body, .excerpt: HaloFont.body
+        case .bodyStrong: HaloFont.bodyStrong
+        case .caption, .slate: HaloFont.secondary
         case .readout: HaloType.numeric(15, .semibold)
-        case .bigNumber: HaloType.numeric(34, .semibold, width: .expanded)
-        case .numeric: HaloType.numeric(11.5)
-        case .manuscript: HaloType.serif(19)
-        case .direction: HaloType.serif(19, italic: true)
-        case .excerpt: HaloType.serif(13.5)
+        case .bigNumber: HaloFont.hero(64)
+        case .numeric: HaloType.numeric(12)
+        case .manuscript, .direction: HaloFont.editor
         }
     }
 
-    /// Extra tracking on top of SF's built-in per-size tracking. Display sizes run tight.
     var tracking: CGFloat {
         switch self {
-        case .voice: -0.6
-        case .hero: -0.9
-        case .headline: -0.6
-        case .title: -0.3
-        case .pageTitle: -0.5
-        case .bigNumber: -0.8
+        case .voice, .hero, .headline, .pageTitle: HaloFont.titleTracking
+        case .bigNumber: -1.2
         default: 0
         }
     }
 
     var lineSpacing: CGFloat {
         switch self {
-        case .manuscript, .direction: 9.5   // ≈ 1.5 line height
-        case .excerpt: 3
-        case .hero, .headline, .voice: -2
-        case .body, .bodyStrong, .caption: 2
+        case .manuscript, .direction: 5   // 17 pt at 1.5
+        case .body, .bodyStrong, .caption, .excerpt: 2
         default: 0
         }
     }
