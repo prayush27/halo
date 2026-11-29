@@ -97,6 +97,10 @@ struct HomeView: View {
         if dropTargeted { return .message("Drop it here to make it a script.") }
         if editing { return .closed }
         if store.docs.isEmpty { return .message("Write something, then say it out loud.") }
+        let q = query.trimmingCharacters(in: .whitespaces)
+        if !q.isEmpty, !store.docs.contains(where: { matches($0, q) }) {
+            return .message("Nothing called “\(q)”.")
+        }
         guard let id = store.selectedID, let d = store.docs.first(where: { $0.id == id }),
               matches(d, query) else { return .closed }
         let s = store.summary(d)
@@ -165,9 +169,6 @@ struct HomeView: View {
                 if interactive && active { BlinkingCaret(height: 18) }
             }
             Spacer(minLength: 8)
-            if count == 0 {
-                Text("No matches").font(HaloFont.secondary).foregroundStyle(HaloColor.ink2)
-            }
         }
         .padding(.horizontal, ScriptListRow.inset)
         .frame(height: 32)

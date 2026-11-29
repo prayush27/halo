@@ -114,8 +114,7 @@ struct WindowNotch: View {
             return CGSize(width: openWidth, height: band + PrompterText.height(lines: shown, size: textSize) + bottomInset)
         case .message(let text):
             // A sentence: the notch opens just wide enough for it (never wider than the list).
-            let attrs: [NSAttributedString.Key: Any] = [.font: HaloFont.nsPrompter(textSize), .kern: HaloFont.prompterTracking]
-            let natural = ceil(NSAttributedString(string: text, attributes: attrs).size().width) + 4
+            let natural = PrompterText.naturalWidth(text.split(separator: " ").map(String.init), size: textSize) + 2
             let width = min(openWidth, natural + 2 * textInset + 2 * NotchMetrics.shoulder)
             let w = width - 2 * NotchMetrics.shoulder - 2 * textInset
             let lines = PrompterText.wrap(text.split(separator: " ").map(String.init), size: textSize, width: w)

@@ -123,6 +123,14 @@ struct PrompterText: View {
         return lines
     }
 
+    /// Width of `words` set on one line, measured exactly the way `wrap` measures them.
+    static func naturalWidth(_ words: [String], size: CGFloat) -> CGFloat {
+        let attrs: [NSAttributedString.Key: Any] = [.font: HaloFont.nsPrompter(size), .kern: HaloFont.prompterTracking]
+        func w(_ s: String) -> CGFloat { ceil(NSAttributedString(string: s, attributes: attrs).size().width) }
+        let real = words.filter { $0 != "\n" }
+        return real.map(w).reduce(0, +) + CGFloat(max(0, real.count - 1)) * w(" ")
+    }
+
     /// Height of `lines` lines at `size`.
     static func height(lines: Int, size: CGFloat = 26) -> CGFloat {
         let f = HaloFont.nsPrompter(size)
