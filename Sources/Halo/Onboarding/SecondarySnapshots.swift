@@ -45,11 +45,11 @@ enum SecondarySnapshots {
 
     private static func jobs() -> [Job] {
         var j: [Job] = []
-        // Onboarding, light and dark.
+        // Onboarding, light and dark: each state of the one notch.
         func step(_ name: String, dark: Bool, _ set: @escaping (OnboardingModel) -> Void) {
             j.append(Job(name: "onboarding-\(name)-\(dark ? "dark" : "light")") {
                 let m = OnboardingModel(live: false)
-                m.dropped = true
+                m.phase = .say
                 set(m)
                 let w = OnboardingWindow.makeWindow(rootView: OnboardingView(model: m))
                 w.appearance = appearance(dark)
@@ -57,24 +57,17 @@ enum SecondarySnapshots {
             })
         }
         for dark in [false, true] {
-            step("1-intro", dark: dark) { $0.position = 3 }
-            step("2-mic-ask", dark: dark) { $0.step = .microphone }
-            step("2-mic-live", dark: dark) { $0.step = .microphone; $0.ear = .metering; $0.level = 0.62 }
-            step("2-mic-ok", dark: dark) { $0.step = .microphone; $0.ear = .metering; $0.level = 0.74; $0.levelOK = true }
-            step("2-mic-denied", dark: dark) { $0.step = .microphone; $0.ear = .denied }
-            step("3-try", dark: dark) { $0.step = .tryIt; $0.ear = .following; $0.level = 0.5; $0.position = 9; $0.elapsed = 4 }
-            step("3-steady", dark: dark) {
-                $0.step = .tryIt; $0.position = 3; $0.elapsed = 2
-                $0.ear = .steady(reason: "Without the microphone, Halo scrolls at a steady pace. Press Space to move it along.")
-            }
-            step("3-done", dark: dark) { $0.step = .tryIt; $0.ear = .following; $0.position = $0.words.count; $0.elapsed = 9 }
-            step("4-ask", dark: dark) { $0.step = .hidden; $0.expanded = false; $0.position = $0.words.count }
-            step("4-hidden", dark: dark) {
-                $0.step = .hidden; $0.expanded = false; $0.position = $0.words.count; $0.check = .done(.hidden, hideOn: true)
-            }
-            step("4-visible", dark: dark) {
-                $0.step = .hidden; $0.expanded = false; $0.position = $0.words.count; $0.check = .done(.visible, hideOn: false)
-            }
+            step("0-closed", dark: dark) { $0.phase = .closed }
+            step("1-say", dark: dark) { $0.ear = .asking }
+            step("2-warming", dark: dark) { $0.ear = .warming; $0.slowStart = true }
+            step("3-listening", dark: dark) { $0.ear = .listening; $0.level = 0.55 }
+            step("4-heard-one", dark: dark) { $0.ear = .listening; $0.level = 0.7; $0.lit = 1 }
+            step("5-heard", dark: dark) { $0.ear = .listening; $0.lit = 2 }
+            step("6-done", dark: dark) { $0.phase = .done; $0.lit = 2 }
+            step("7-mic-off", dark: dark) { $0.ear = .blocked(.microphone) }
+            step("8-speech-off", dark: dark) { $0.ear = .blocked(.speech) }
+            step("9-no-mic", dark: dark) { $0.ear = .blocked(.noMicrophone) }
+            step("10-steady", dark: dark) { $0.ear = .steady; $0.lit = 1 }
         }
 
         for dark in [false, true] {

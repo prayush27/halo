@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 import HaloCore
 
-/// The opening animation (DESIGN-v2 §7.1): a ring of light around the camera, the notch growing into the
-/// prompter and speaking your last script's first words, then blooming into the Home window. Every cold
+/// The opening animation (DESIGN-v3 "Launch animation"), 1.12 s: the notch grows, one white word blooms in it,
+/// the notch folds back and the Home window rises into place (`LaunchCurves`). Every cold
 /// launch; not on reopen, not on `--` debug runs (unless `--launch-animation`), not when the
 /// "halo.playOpeningAnimation" default is false. Any click or key skips it. Reduce Motion: a 0.25 s fade.
 ///
@@ -109,20 +109,12 @@ final class LaunchController {
                               window: toView(main.frame), buttons: buttons)
     }
 
-    static func openingWords() -> String {
-        let store = HomeStore.shared
-        guard let d = store.continueDoc else { return "Hello." }
-        let w = store.summary(d).openingWords()
-        return w.isEmpty ? "Hello." : w
-    }
-
     func start(done: @escaping () -> Void) {
         self.done = done
         let geo = Self.geometry(main: main, screen: screen)
-        let words = Self.openingWords()
         let clock = self.clock
         let root = TimelineView(.animation) { ctx in
-            LaunchCanvas(t: clock.t(at: ctx.date), geo: geo, words: words) {
+            LaunchCanvas(t: clock.t(at: ctx.date), geo: geo) {
                 HomeView(interactive: false)
             }
         }
@@ -151,8 +143,9 @@ final class LaunchController {
     private func tick() {
         guard clock.started else { return }
         let t = clock.now
-        if t >= LaunchCurves.handoff, !handedOff { handOff(alphaFade: 0.2) }
-        if t >= LaunchTimeline.total + 0.02 { finish() }
+        // The real window goes in at full opacity under an identical frame; the layer then dissolves off it.
+        if t >= LaunchCurves.handoff, !handedOff { handOff(alphaFade: 0) }
+        if t >= LaunchCurves.total + 0.02 { finish() }
     }
 
     /// The real window goes in behind the launch layer at exactly the same frame.
