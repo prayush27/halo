@@ -3,330 +3,459 @@ import AVFoundation
 import Carbon.HIToolbox
 import Speech
 import SwiftUI
+import HaloCore
 
-// Settings (DESIGN-v2 §7.4). A native-feeling macOS 26 settings window: an inset sidebar of panes with
-// plain SF Symbols, a pane title, and grouped panels of 44 pt rows (label left, native control right).
-// The Prompter pane opens with the real prompter, live, hanging over a stand-in wallpaper.
+// Settings (DESIGN-v3). A small window in the manner of a classic Mac preference pane: the notch hangs from
+// the top edge showing your words exactly as the prompter will, and under it a short grid of controls with
+// right-aligned labels. Everything else sits one level down, behind "More…". No cards, no grouped boxes.
 
-enum SettingsSection: String, CaseIterable, Identifiable {
-    case prompter, voice, slides, shortcuts, privacy
+enum SettingsPage: String, CaseIterable, Identifiable {
+    case main, more
     var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .prompter: "Prompter"
-        case .voice: "Voice"
-        case .slides: "Slides"
-        case .shortcuts: "Shortcuts"
-        case .privacy: "Privacy"
-        }
-    }
-    var symbol: String {
-        switch self {
-        case .prompter: "text.alignleft"
-        case .voice: "waveform"
-        case .slides: "play.rectangle"
-        case .shortcuts: "keyboard"
-        case .privacy: "eye.slash"
-        }
-    }
 }
 
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
-    @State private var section: SettingsSection
+    @State private var page: SettingsPage
+    @State private var mainHeight: CGFloat = 0
+    @State private var moreHeight: CGFloat = 640
+    @State private var windowRef = WindowRef()
     var previewPlaying = true
 
-    init(section: SettingsSection = .prompter, previewPlaying: Bool = true) {
-        _section = State(initialValue: section)
+    init(page: SettingsPage = .main, previewPlaying: Bool = true) {
+        _page = State(initialValue: page)
         self.previewPlaying = previewPlaying
     }
 
-    static let size = CGSize(width: 820, height: 600)
-    static let sidebarWidth: CGFloat = 212
+    static let width: CGFloat = 680
+    /// The More page grows the window to fit, up to this; past it, it scrolls.
+    static let maxMoreHeight: CGFloat = 760
+    /// How far the two pages travel when they swap (the editor's slide, a little shorter).
+    static let slide: CGFloat = 40
+
+    private var height: CGFloat { page == .main ? max(mainHeight, 300) : min(max(moreHeight, 400), Self.maxMoreHeight) }
 
     var body: some View {
-        HStack(spacing: 0) {
-            SettingsSidebar(selection: $section)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(section.title).haloText(.title).foregroundStyle(HaloColor.ink)
-                        .accessibilityAddTraits(.isHeader)
-                    pane
-                }
-                .padding(.horizontal, 28).padding(.top, 44).padding(.bottom, 28)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        ZStack(alignment: .top) {
+            HaloColor.window
+            if page == .main {
+                MainPage(previewPlaying: previewPlaying) { go(.more) }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { mainHeight = $0 }
+                    .transition(.asymmetric(insertion: .offset(x: -Self.slide).combined(with: .opacity).animation(HaloMotion.content),
+                                            removal: .offset(x: -Self.slide).combined(with: .opacity)))
+            } else {
+                MorePage { moreHeight = $0 }
+                    .transition(.asymmetric(insertion: .offset(x: Self.slide).combined(with: .opacity).animation(HaloMotion.content),
+                                            removal: .offset(x: Self.slide).combined(with: .opacity)))
             }
-            .scrollIndicators(.automatic)
-            .id(section) // each pane starts at the top
+            WindowDragStrip().frame(height: 32)
+            if page == .more {
+                HStack {
+                    TitlebarButton(symbol: "chevron.left", help: "Back (⌘[)") { go(.main) }
+                        .keyboardShortcut("[", modifiers: .command)
+                    Spacer()
+                }
+                .padding(.leading, 76).padding(.top, 2)
+                .transition(.haloRise)
+            }
         }
-        .frame(width: Self.size.width, height: Self.size.height)
-        .background(HaloColor.canvas)
-        .background(WindowConfigurator { [section, previewPlaying] w in
-            // AppDelegate builds a plain titled window; reshape it once into an edge-to-edge settings window.
-            guard !w.styleMask.contains(.fullSizeContentView) else { return }
+        .frame(width: Self.width, height: height, alignment: .top)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(HaloColor.window)
+        .background(WindowConfigurator { [page, previewPlaying, windowRef] w in
+            // AppDelegate builds a plain titled window; reshape it once into an edge-to-edge window.
+            guard !w.styleMask.contains(.fullSizeContentView) else { windowRef.window = w; return }
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
             w.isMovableByWindowBackground = true
-            w.backgroundColor = HaloColor.canvasNS
+            w.backgroundColor = HaloColor.windowNS
             DispatchQueue.main.async {
                 w.styleMask.insert(.fullSizeContentView)
-                w.haloSetContent(SettingsView(section: section, previewPlaying: previewPlaying)
-                    .environmentObject(AppModel.shared), size: Self.size)
+                w.haloSetContent(SettingsView(page: page, previewPlaying: previewPlaying)
+                    .environmentObject(AppModel.shared), size: CGSize(width: Self.width, height: 460))
             }
         })
+        .onChange(of: height, initial: true) { _, h in resize(to: h) }
         .ignoresSafeArea()
     }
 
-    @ViewBuilder private var pane: some View {
-        switch section {
-        case .prompter: PrompterPane(previewPlaying: previewPlaying)
-        case .voice: VoicePane()
-        case .slides: SlidesPane()
-        case .shortcuts: ShortcutsPane()
-        case .privacy: PrivacyPane()
+    private func go(_ p: SettingsPage) {
+        withAnimation(HaloMotion.ui) { page = p }
+    }
+
+    /// Grows or shrinks the window to fit the page, keeping its top edge still.
+    private func resize(to h: CGFloat) {
+        DispatchQueue.main.async {
+            guard let w = windowRef.window, abs(w.frame.height - h) > 0.5 else { return }
+            let f = w.frame
+            w.setFrame(NSRect(x: f.minX, y: f.maxY - h, width: Self.width, height: h),
+                       display: true, animate: w.isVisible && !HaloMotion.reduceMotion)
         }
     }
 }
 
-// MARK: - Sidebar
-
-private struct SettingsSidebar: View {
-    @Binding var selection: SettingsSection
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Color.clear.frame(height: 44) // traffic lights
-            ForEach(SettingsSection.allCases) { sec in
-                SidebarRow(section: sec, selected: sec == selection) { selection = sec }
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 10)
-        .frame(width: SettingsView.sidebarWidth)
-        .frame(maxHeight: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(scheme == .dark ? Color(white: 0.115) : Color(white: 0.955))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(HaloColor.hairline, lineWidth: scheme == .dark ? 1 : 0.5))
-                .padding(8)
-        )
-    }
+/// The hosting window, held without making SwiftUI re-render when it arrives.
+final class WindowRef {
+    weak var window: NSWindow?
 }
 
-private struct SidebarRow: View {
-    var section: SettingsSection
-    var selected: Bool
-    var action: () -> Void
-    @State private var hover = false
+// MARK: - Main page
 
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 9) {
-                Image(systemName: section.symbol).font(.system(size: 12.5, weight: .medium)).frame(width: 18)
-                    .foregroundStyle(selected ? HaloColor.ink : HaloColor.inkSecondary)
-                Text(section.title).font(HaloType.sf(13, selected ? .semibold : .regular)).foregroundStyle(HaloColor.ink)
-                Spacer()
-            }
-            .padding(.horizontal, 10).frame(height: 30)
-            .background {
-                RoundedRectangle(cornerRadius: HaloRadius.control, style: .continuous)
-                    .fill(HaloColor.ink.opacity(selected ? 0.07 : (hover ? 0.035 : 0)))
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hover = $0 }
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-// MARK: - Building blocks
-
-/// A grouped panel: rows separated by inset hairlines, an optional heading above and a caption below.
-struct SettingsGroup<Rows: View>: View {
-    var heading: String?
-    var footer: String?
-    @ViewBuilder var rows: Rows
-
-    init(_ heading: String? = nil, footer: String? = nil, @ViewBuilder rows: () -> Rows) {
-        self.heading = heading; self.footer = footer; self.rows = rows()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            if let heading {
-                Text(heading).font(HaloType.sf(13, .semibold)).foregroundStyle(HaloColor.ink)
-                    .padding(.leading, 2).padding(.top, 4)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            VStack(spacing: 0) {
-                _VariadicView.Tree(DividedRows()) { rows }
-            }
-            .haloSurface(.panel)
-            if let footer {
-                Text(footer).haloText(.caption).foregroundStyle(HaloColor.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 2)
-            }
-        }
-    }
-}
-
-/// Puts an inset hairline between every pair of rows.
-private struct DividedRows: _VariadicView_MultiViewRoot {
-    func body(children: _VariadicView.Children) -> some View {
-        let last = children.last?.id
-        ForEach(children) { child in
-            child
-            if child.id != last { HaloRule().padding(.leading, HaloSpace.l) }
-        }
-    }
-}
-
-/// One 44 pt row: label on the left, control on the right.
-struct SettingsRow<Control: View>: View {
-    var label: String
-    var detail: String?
-    @ViewBuilder var control: Control
-    init(_ label: String, detail: String? = nil, @ViewBuilder control: () -> Control) {
-        self.label = label; self.detail = detail; self.control = control()
-    }
-    var body: some View {
-        HStack(spacing: HaloSpace.m) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(label).font(HaloType.sf(13)).foregroundStyle(HaloColor.ink)
-                if let detail {
-                    Text(detail).haloText(.caption).foregroundStyle(HaloColor.inkSecondary).lineLimit(2)
-                }
-            }
-            Spacer(minLength: HaloSpace.s)
-            control
-        }
-        .settingsRowPadding()
-    }
-}
-
-/// A switch row.
-struct SettingsToggle: View {
-    var label: String
-    @Binding var isOn: Bool
-    init(_ label: String, isOn: Binding<Bool>) { self.label = label; _isOn = isOn }
-    var body: some View {
-        Toggle(label, isOn: $isOn).toggleStyle(.halo).settingsRowPadding()
-    }
-}
-
-extension View {
-    func settingsRowPadding() -> some View {
-        padding(.horizontal, HaloSpace.l).padding(.vertical, 6).frame(minHeight: 44)
-    }
-}
-
-/// A native slider tinted ink, with its value as quiet tabular text beside it.
-struct SettingsSlider<V: BinaryFloatingPoint>: View where V.Stride: BinaryFloatingPoint {
-    @Binding var value: V
-    var range: ClosedRange<V>
-    var step: V
-    var format: (V) -> String
-
-    var body: some View {
-        HStack(spacing: 10) {
-            // No `step:` here: AppKit draws tick marks for stepped sliders. Snap in the binding instead.
-            Slider(value: Binding(get: { value }, set: { v in
-                let snapped = ((v - range.lowerBound) / step).rounded() * step + range.lowerBound
-                let clamped = min(range.upperBound, max(range.lowerBound, snapped))
-                if clamped != value { value = clamped }
-            }), in: range)
-                .controlSize(.small)
-                .tint(HaloColor.ink)
-                .frame(width: 200)
-                .labelsHidden()
-            Text(format(value)).font(HaloType.numeric(12)).foregroundStyle(HaloColor.inkSecondary)
-                .frame(width: 52, alignment: .trailing)
-        }
-    }
-}
-
-// MARK: - Prompter
-
-private struct PrompterPane: View {
+private struct MainPage: View {
     @EnvironmentObject var model: AppModel
+    @ObservedObject private var hidden = HiddenCheck.shared
     var previewPlaying: Bool
-    @State private var screens: [ScreenOption] = ScreenOption.all()
+    var more: () -> Void
+    @State private var showResult = false
     private var s: Binding<HaloSettings> { $model.settings }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            // Measured, not computed: a visible scroll bar takes some of the column.
-            GeometryReader { g in
-                AnimatedPreview(width: g.size.width, settings: model.settings,
-                                notch: CameraAnchor.notchRect(OverlayController.shared.targetScreen())?.size ?? .zero,
-                                playing: previewPlaying)
-                    .animation(HaloMotion.respecting(HaloMotion.settle), value: model.settings)
-            }
-            .frame(height: 176)
-
-            SettingsGroup {
-                SettingsRow("Text size") { SettingsSlider(value: s.fontSize, range: 14...56, step: 1) { "\(Int($0)) pt" } }
-                SettingsRow("Typeface") {
-                    HaloSegmented(selection: Binding(get: { model.settings.fontStyle }, set: {
+        VStack(spacing: 0) {
+            NotchPreview(settings: model.settings, playing: previewPlaying)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 14) {
+                GridRow {
+                    FormLabel("Text size")
+                    ValueSlider(value: s.fontSize, range: 14...56, step: 1) { "\(Int($0)) pt" }
+                }
+                GridRow {
+                    FormLabel("Width")
+                    ValueSlider(value: s.width, range: 320...1100, step: 10) { "\(Int($0)) pt" }
+                }
+                GridRow(alignment: .firstTextBaseline) {
+                    FormLabel("Typeface")
+                    TextChoice(selection: Binding(get: { model.settings.fontStyle }, set: {
                         model.settings.fontStyle = $0
                         model.settings.useDyslexiaFriendlyFont = ($0 == .legible)
-                    }), options: [.init(.rounded, "Rounded"), .init(.serif, "Serif"), .init(.legible, "Legible")], compact: true)
+                    }), options: PrompterFontStyle.allCases.map { ($0, $0.label) }) { style in
+                        style.swiftUIFont(size: 13, weight: .regular)
+                    }
                 }
-                SettingsRow("Width") { SettingsSlider(value: s.width, range: 320...1100, step: 10) { "\(Int($0)) pt" } }
-                SettingsRow("Lines") {
-                    HStack(spacing: 6) {
-                        Text("\(model.settings.visibleLines)").font(HaloType.numeric(13)).foregroundStyle(HaloColor.ink)
+                GroupGap()
+                GridRow(alignment: .firstTextBaseline) {
+                    FormLabel("Follow")
+                    TextChoice(selection: s.followMode, options: [(.voice, "Voice"), (.autoScroll, "Steady"), (.manual, "Manual")])
+                        .help(followHelp)
+                }
+                if model.settings.followMode == .autoScroll {
+                    GridRow {
+                        FormLabel("Speed")
+                        SpeedDial(wpm: s.autoScrollWPM)
+                    }
+                    .transition(.haloRise)
+                    GridRow {
+                        FormLabel("Pause after")
+                        ValueSlider(value: s.silenceHold, range: 0.3...2.0, step: 0.1) { String(format: "%.1f s", $0) }
+                            .help("Steady scroll stops when you’ve been quiet this long")
+                    }
+                    .transition(.haloRise)
+                }
+                GroupGap()
+                GridRow(alignment: .firstTextBaseline) {
+                    Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                    HStack(alignment: .firstTextBaseline, spacing: 18) {
+                        Checkbox("Hide from screen share", isOn: s.hideFromScreenShare)
+                        Button(hidden.running ? "Checking…" : "Check now") {
+                            showResult = true
+                            Task { await hidden.check() }
+                        }
+                        .buttonStyle(TextActionStyle())
+                        .disabled(hidden.running)
+                        .popover(isPresented: $showResult, arrowEdge: .bottom) {
+                            HiddenCheckResultView().environmentObject(model)
+                        }
+                    }
+                }
+                GridRow(alignment: .firstTextBaseline) {
+                    Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                    Checkbox("Mirror text", isOn: s.mirror)
+                        .help("Flips the words for a beam-splitter glass")
+                }
+                GroupGap(height: 2)
+                GridRow(alignment: .firstTextBaseline) {
+                    Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                    Button("More…", action: more).buttonStyle(TextActionStyle())
+                }
+            }
+            .padding(.top, 20)
+            .padding(.bottom, 28)
+            .padding(.trailing, FormMetrics.labelWidth * 0.35)
+            .animation(HaloMotion.ui, value: model.settings.followMode)
+        }
+        .frame(width: SettingsView.width)
+    }
+
+    private var followHelp: String {
+        switch model.settings.followMode {
+        case .voice: "Follows you word by word and waits when you pause"
+        case .autoScroll: "Scrolls at a steady speed while you talk"
+        case .manual: "Moves only when you scroll, press the arrow keys or click a word"
+        }
+    }
+}
+
+/// The notch, hanging from the window's top edge, drawn by the real prompter surface so text size, width,
+/// typeface, mirroring and follow mode look exactly as they will live. In steady mode it scrolls at your speed.
+private struct NotchPreview: View {
+    var settings: HaloSettings
+    var playing: Bool
+    @State private var position = 4
+
+    /// The space the preview gets: the window minus room for the traffic lights on both sides.
+    static let sideMargin: CGFloat = 92
+    static let height: CGFloat = 136
+
+    static let sampleText = """
+    Hi everyone. For those who don’t know me, I’m Sam, and I’ve known Daniel since we were eleven and he tried \
+    to sell me my own bike. He has not changed much. He still negotiates everything, and he still can’t whistle.
+    """
+    static let words = TextNormalizer.tokenize(sampleText)
+
+    var body: some View {
+        var s = settings
+        s.visibleLines = min(settings.visibleLines, 2)
+        let notch = Self.notchSize
+        let metrics = PrompterMetrics(settings: s, notch: notch, floating: false)
+        let visible = metrics.shapeWidth + 2 * metrics.shoulder
+        let scale = min(1, (SettingsView.width - 2 * Self.sideMargin) / visible,
+                        Self.height / metrics.shapeHeight)
+        var content = PrompterContent(mode: .script, body: Self.sampleText, words: Self.words,
+                                      position: min(position, Self.words.count), speaking: true, level: 0.4,
+                                      elapsed: 4, wpm: nil)
+        content.followMode = s.followMode
+        return PrompterSurface(content: content, metrics: metrics, expanded: true)
+            .scaleEffect(scale, anchor: .top)
+            .frame(width: metrics.panelSize.width * scale, height: metrics.panelSize.height * scale, alignment: .top)
+            .frame(width: SettingsView.width, height: Self.height, alignment: .top)
+            .allowsHitTesting(false)
+            .animation(HaloMotion.notch, value: settings.width)
+            .animation(HaloMotion.notch, value: settings.fontSize)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Preview of the prompter")
+            .task(id: playing && settings.followMode == .autoScroll ? settings.autoScrollWPM : 0) {
+                guard playing, settings.followMode == .autoScroll else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(60 / max(60, settings.autoScrollWPM)))
+                    position = position >= Self.words.count + 3 ? 0 : position + 1
+                }
+            }
+    }
+
+    /// This Mac's notch, or a MacBook-sized one when the prompter's screen has none.
+    static var notchSize: CGSize {
+        if let r = CameraAnchor.notchRect(OverlayController.shared.targetScreen()), r.width > 0 { return r.size }
+        return CGSize(width: 185, height: 32)
+    }
+}
+
+/// Steady-scroll speed: a detented slider, a trackpad tick at every detent.
+private struct SpeedDial: View {
+    @Binding var wpm: Double
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Slider(value: Binding(get: { wpm }, set: { v in
+                let snapped = min(220, max(80, (v / 10).rounded() * 10))
+                if snapped != wpm {
+                    wpm = snapped
+                    HaloHaptics.levelChange()
+                }
+            }), in: 80...220, step: 10)
+            .labelsHidden()
+            .tint(HaloColor.ink)
+            .frame(width: FormMetrics.sliderWidth)
+            Text("\(Int(wpm)) wpm")
+                .font(HaloFont.duration).foregroundStyle(HaloColor.ink2)
+                .contentTransition(.numericText(value: wpm))
+                .animation(HaloMotion.ui, value: wpm)
+                .frame(width: FormMetrics.valueWidth, alignment: .leading)
+        }
+    }
+}
+
+// MARK: - More page
+
+private struct MorePage: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject private var slides = SlideSync.shared
+    @StateObject private var mic = MicTester()
+    @State private var screens: [ScreenOption] = ScreenOption.all()
+    @State private var sounds = HaloSound.enabled
+    @State private var recording: HotkeyAction?
+    @State private var revision = 0
+    /// Reports the page's natural height so the window can fit it.
+    var contentHeight: (CGFloat) -> Void = { _ in }
+    private var s: Binding<HaloSettings> { $model.settings }
+
+    var body: some View {
+        ScrollView {
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 14) {
+                // Listening.
+                GridRow(alignment: .firstTextBaseline) {
+                    FormLabel("Microphone")
+                    HStack(alignment: .firstTextBaseline, spacing: 18) {
+                        Text(mic.name).font(HaloFont.body).foregroundStyle(HaloColor.ink).lineLimit(1)
+                        if mic.denied {
+                            SystemSettingsLink(pane: "Privacy_Microphone", label: "Allow in System Settings")
+                        } else {
+                            Button(mic.running ? "Stop" : "Test") { mic.running ? mic.stop() : mic.start() }
+                                .buttonStyle(TextActionStyle())
+                        }
+                    }
+                }
+                if mic.running {
+                    GridRow {
+                        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                        InputLevel(level: mic.level)
+                    }
+                    .transition(.haloRise)
+                }
+                GridRow(alignment: .firstTextBaseline) {
+                    FormLabel("Language")
+                    HStack(alignment: .firstTextBaseline, spacing: 18) {
+                        Picker("Language", selection: Binding(get: { model.settings.localeIdentifier ?? "" },
+                                                              set: { model.settings.localeIdentifier = $0.isEmpty ? nil : $0 })) {
+                            Text("Same as macOS").tag("")
+                            Divider()
+                            ForEach(LanguageOption.all) { o in Text(o.name).tag(o.id) }
+                        }
+                        .labelsHidden().pickerStyle(.menu).fixedSize()
+                        if speechDenied {
+                            SystemSettingsLink(pane: "Privacy_SpeechRecognition", label: "Allow speech recognition")
+                        }
+                    }
+                }
+
+                GroupGap()
+                // The prompter.
+                GridRow(alignment: .firstTextBaseline) {
+                    FormLabel("Lines")
+                    HStack(spacing: 8) {
+                        Text("\(model.settings.visibleLines)").font(HaloFont.duration).foregroundStyle(HaloColor.ink)
+                            .frame(minWidth: 12, alignment: .trailing)
                         Stepper("Lines", value: s.visibleLines, in: 1...8).labelsHidden().controlSize(.small)
                     }
                 }
-                SettingsRow("Background") {
-                    SettingsSlider(value: s.backgroundOpacity, range: 0.4...1, step: 0.05) { "\(Int(($0 * 100).rounded()))%" }
+                GridRow {
+                    FormLabel("Background")
+                    ValueSlider(value: s.backgroundOpacity, range: 0.4...1, step: 0.05) { "\(Int(($0 * 100).rounded()))%" }
                 }
-            }
-
-            SettingsGroup {
-                SettingsToggle("Show elapsed time", isOn: s.showTimer)
-                SettingsToggle("Show speaking pace", isOn: s.showPace)
-                SettingsToggle("Mirror text for a beam-splitter glass", isOn: s.mirror)
-            }
-
-            SettingsGroup("Position",
-                          footer: "Using an external webcam, or a screen without a notch? Calibrate, then drag the prompter right under the camera. Halo remembers the spot for each display.") {
-                SettingsRow("Display") {
+                GridRow(alignment: .firstTextBaseline) {
+                    FormLabel("Display")
                     Picker("Display", selection: Binding(get: { model.settings.displayID.map(Int64.init) ?? -1 },
                                                          set: { model.settings.displayID = $0 < 0 ? nil : UInt32($0) })) {
-                        Text("Automatic (built-in camera)").tag(Int64(-1))
+                        Text("Automatic").tag(Int64(-1))
                         Divider()
                         ForEach(screens) { o in Text(o.label).tag(Int64(o.id)) }
                     }
                     .labelsHidden().pickerStyle(.menu).fixedSize()
                 }
-                SettingsRow("Position", detail: placementSummary) {
-                    HStack(spacing: HaloSpace.s) {
+                GridRow(alignment: .firstTextBaseline) {
+                    FormLabel("Position")
+                    HStack(alignment: .firstTextBaseline, spacing: 18) {
+                        Text(placementSummary).font(HaloFont.body).foregroundStyle(HaloColor.ink)
+                        Button("Move…") { OverlayController.shared.beginCalibration() }
+                            .buttonStyle(TextActionStyle())
+                            .help("Drag the prompter under an external webcam. Halo remembers the spot for each display.")
                         if hasCustomPlacement {
                             Button("Reset") {
                                 model.settings.placements[OverlayController.shared.targetScreen().uuidString] = nil
                             }
-                            .buttonStyle(HaloButtonStyle(kind: .quiet, compact: true))
+                            .buttonStyle(TextActionStyle())
                         }
-                        Button("Calibrate…") { OverlayController.shared.beginCalibration() }
-                            .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
                     }
                 }
-            }
 
-            SettingsGroup {
-                SettingsToggle("Show a rehearsal report when you stop", isOn: s.showRehearsalReport)
-                SettingsToggle("Play opening animation", isOn: s.playOpeningAnimation)
+                GroupGap()
+                GridRow(alignment: .firstTextBaseline) {
+                    FormLabel("Show")
+                    Checkbox("Elapsed time", isOn: s.showTimer)
+                }
+                checkboxRow("Speaking pace", isOn: s.showPace)
+                checkboxRow("Rehearsal report after each run", isOn: s.showRehearsalReport)
+                checkboxRow("Opening animation", isOn: s.playOpeningAnimation)
+                GridRow(alignment: .firstTextBaseline) {
+                    FormLabel("Sound")
+                    Checkbox("Play sounds", isOn: Binding(get: { sounds }, set: { sounds = $0; HaloSound.enabled = $0 }))
+                }
+
+                GroupGap()
+                GridRow(alignment: .firstTextBaseline) {
+                    FormLabel("Slides")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Checkbox("Follow Keynote and PowerPoint", isOn: Binding(get: { slides.isFollowing }, set: { on in
+                            if on != slides.isFollowing { slides.toggle() }
+                        }))
+                        if slides.isFollowing {
+                            Text(slides.status).font(HaloFont.secondary).foregroundStyle(HaloColor.ink2)
+                                .lineLimit(1).truncationMode(.middle).frame(maxWidth: 340, alignment: .leading)
+                                .padding(.leading, 22)
+                        }
+                    }
+                }
+                GridRow(alignment: .firstTextBaseline) {
+                    Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("Import notes from").font(HaloFont.body).foregroundStyle(HaloColor.ink2)
+                        Button("Keynote") { Task { await SlideSync.shared.importOpenDeck(from: .keynote) } }
+                            .buttonStyle(TextActionStyle(strong: true))
+                        Text("or").font(HaloFont.body).foregroundStyle(HaloColor.ink2)
+                        Button("PowerPoint") { Task { await SlideSync.shared.importOpenDeck(from: .powerpoint) } }
+                            .buttonStyle(TextActionStyle(strong: true))
+                    }
+                    .help("Turns the presenter notes of the open deck into a new script, one paragraph per slide")
+                }
+
+                GroupGap()
+                ForEach(Array(HotkeyAction.allCases.enumerated()), id: \.element) { i, a in
+                    GridRow(alignment: .firstTextBaseline) {
+                        if i == 0 { FormLabel("Shortcuts") } else { Color.clear.gridCellUnsizedAxes([.horizontal, .vertical]) }
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text(ShortcutRecorder.label(a)).font(HaloFont.body).foregroundStyle(HaloColor.ink)
+                                .frame(width: 140, alignment: .leading)
+                            ShortcutRecorder(action: a, recording: $recording) { revision += 1 }
+                            if GlobalHotkeys.shared.conflicts.contains(a) {
+                                Text("Taken by another app").font(HaloFont.secondary).foregroundStyle(HaloColor.ink2)
+                            }
+                        }
+                        .id(revision) // re-read the bindings after a change or a reset
+                        .padding(.top, i == 0 ? 0 : -8)
+                    }
+                }
+                GridRow(alignment: .firstTextBaseline) {
+                    Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                    Button("Restore default shortcuts") { HotkeyStore.resetToDefaults(); revision += 1 }
+                        .buttonStyle(TextActionStyle())
+                        .padding(.top, 2)
+                }
             }
+            .padding(.top, 56).padding(.bottom, 32)
+            .padding(.trailing, FormMetrics.labelWidth * 0.35)
+            .frame(maxWidth: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight($0) }
+            .animation(HaloMotion.ui, value: mic.running)
+            .animation(HaloMotion.ui, value: slides.isFollowing)
         }
+        .scrollIndicators(.automatic)
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: SettingsView.width)
+        .frame(maxHeight: .infinity)
+        .onDisappear { mic.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
             screens = ScreenOption.all()
         }
+    }
+
+    private func checkboxRow(_ label: String, isOn: Binding<Bool>) -> GridRow<some View> {
+        GridRow(alignment: .firstTextBaseline) {
+            Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+            Checkbox(label, isOn: isOn).padding(.top, -6)
+        }
+    }
+
+    private var speechDenied: Bool {
+        let s = SFSpeechRecognizer.authorizationStatus()
+        return s == .denied || s == .restricted
     }
 
     private var hasCustomPlacement: Bool {
@@ -343,68 +472,157 @@ private struct PrompterPane: View {
     }
 }
 
-// MARK: - Voice
-
-private struct VoicePane: View {
-    @EnvironmentObject var model: AppModel
-    @StateObject private var mic = MicTester()
-    private var s: Binding<HaloSettings> { $model.settings }
-
+/// The microphone's level while testing: a thin bar in ink, nothing more.
+private struct InputLevel: View {
+    var level: Float
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            SettingsGroup(footer: followFooter) {
-                SettingsRow("Follow") {
-                    HaloSegmented(selection: s.followMode, options: [
-                        .init(.voice, "Voice"), .init(.autoScroll, "Steady"), .init(.manual, "Manual"),
-                    ], compact: true)
-                }
-                if model.settings.followMode == .autoScroll {
-                    SettingsRow("Pace") {
-                        SettingsSlider(value: s.autoScrollWPM, range: 80...220, step: 5) { "\(Int($0)) wpm" }
-                    }
-                    SettingsRow("Wait after a pause") {
-                        SettingsSlider(value: s.silenceHold, range: 0.3...2.0, step: 0.1) { String(format: "%.1f s", $0) }
-                    }
-                }
-            }
+        ZStack(alignment: .leading) {
+            Capsule().fill(HaloColor.hairline)
+            Capsule().fill(HaloColor.ink)
+                .frame(width: FormMetrics.sliderWidth * CGFloat(max(0.02, min(1, level))))
+                .animation(HaloMotion.respecting(HaloMotion.ballistics), value: level)
+        }
+        .frame(width: FormMetrics.sliderWidth, height: 4)
+        .accessibilityLabel("Input level")
+        .accessibilityValue("\(Int(level * 100)) percent")
+    }
+}
 
-            SettingsGroup(footer: "Speech is recognised on this Mac. Nothing you say is recorded or sent anywhere.") {
-                SettingsRow("Microphone", detail: mic.name) {
-                    HStack(spacing: 12) {
-                        if mic.running {
-                            HaloLevelMeter(level: mic.level, segments: 12, segmentSize: CGSize(width: 5, height: 5))
-                        }
-                        Button(mic.running ? "Stop" : "Test") { mic.running ? mic.stop() : mic.start() }
-                            .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
-                            .disabled(mic.denied)
-                    }
-                }
-                SettingsRow("Language") {
-                    Picker("Language", selection: Binding(get: { model.settings.localeIdentifier ?? "" },
-                                                          set: { model.settings.localeIdentifier = $0.isEmpty ? nil : $0 })) {
-                        Text(systemLanguageName).tag("")
-                        Divider()
-                        ForEach(LanguageOption.all) { o in Text(o.name).tag(o.id) }
-                    }
-                    .labelsHidden().pickerStyle(.menu).fixedSize()
-                }
+private struct SystemSettingsLink: View {
+    var pane: String
+    var label: String
+    var body: some View {
+        Button(label) {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
+                NSWorkspace.shared.open(url)
             }
         }
-        .onDisappear { mic.stop() }
+        .buttonStyle(TextActionStyle(strong: true))
     }
+}
 
-    private var systemLanguageName: String {
-        "System (\(Locale.current.localizedString(forIdentifier: Locale.current.identifier) ?? "default"))"
+// MARK: - Form parts
+
+enum FormMetrics {
+    /// The label column (right-aligned). Wide enough for "Steady waits" and "Shortcuts".
+    static let labelWidth: CGFloat = 120
+    static let sliderWidth: CGFloat = 240
+    static let valueWidth: CGFloat = 64
+}
+
+/// A right-aligned label in the left column, ending in a colon like every classic Mac preference pane.
+private struct FormLabel: View {
+    var text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text + ":")
+            .font(HaloFont.body)
+            .foregroundStyle(HaloColor.ink2)
+            .frame(width: FormMetrics.labelWidth, alignment: .trailing)
+            .gridColumnAlignment(.trailing)
     }
+}
 
-    private var followFooter: String {
-        switch model.settings.followMode {
-        case .voice: "Halo follows you word by word, waits when you pause, and catches up when you skip ahead. Click any word to jump there."
-        case .autoScroll: "Scrolls at a steady pace while you talk, and waits when you go quiet."
-        case .manual: "You move it with the trackpad, the arrow keys, or by clicking a word. The microphone stays off."
+/// Extra air between groups of rows. Space does the grouping; no boxes, no rules.
+private struct GroupGap: View {
+    var height: CGFloat = 10
+    var body: some View {
+        Color.clear.frame(height: height)
+    }
+}
+
+/// The native checkbox, its box filled with ink instead of the system accent.
+private struct Checkbox: View {
+    var label: String
+    @Binding var isOn: Bool
+    init(_ label: String, isOn: Binding<Bool>) { self.label = label; _isOn = isOn }
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            Text(label).font(HaloFont.body).foregroundStyle(HaloColor.ink)
+        }
+        .toggleStyle(.checkbox)
+        .tint(HaloColor.ink)
+    }
+}
+
+/// A native slider in ink, its value as quiet tabular text after it. Snaps in the binding so AppKit doesn't
+/// draw tick marks (only the speed dial has detents).
+private struct ValueSlider<V: BinaryFloatingPoint>: View where V.Stride: BinaryFloatingPoint {
+    @Binding var value: V
+    var range: ClosedRange<V>
+    var step: V
+    var format: (V) -> String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Slider(value: Binding(get: { value }, set: { v in
+                let snapped = ((v - range.lowerBound) / step).rounded() * step + range.lowerBound
+                let clamped = min(range.upperBound, max(range.lowerBound, snapped))
+                if clamped != value { value = clamped }
+            }), in: range)
+            .labelsHidden()
+            .tint(HaloColor.ink)
+            .frame(width: FormMetrics.sliderWidth)
+            Text(format(value)).font(HaloFont.duration).foregroundStyle(HaloColor.ink2)
+                .frame(width: FormMetrics.valueWidth, alignment: .leading)
         }
     }
 }
+
+/// "Standard   Rounded   Serif   Legible": words, the chosen one in ink, the rest in ink3. Not a pill bar.
+private struct TextChoice<Value: Hashable>: View {
+    @Binding var selection: Value
+    var options: [(Value, String)]
+    var font: (Value) -> Font = { _ in HaloFont.body }
+
+    init(selection: Binding<Value>, options: [(Value, String)], font: @escaping (Value) -> Font = { _ in HaloFont.body }) {
+        _selection = selection
+        self.options = options
+        self.font = font
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 18) {
+            ForEach(options, id: \.0) { value, label in
+                let on = value == selection
+                Button { withAnimation(HaloMotion.ui) { selection = value } } label: {
+                    Text(label)
+                        .font(font(value))
+                        .foregroundStyle(on ? HaloColor.ink : HaloColor.ink3)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+    }
+}
+
+/// A plain text button: ink2 (or ink when `strong`), ink on hover. No fill, no capsule, no padding, so it
+/// lines up with the text around it.
+struct TextActionStyle: ButtonStyle {
+    var strong = false
+
+    func makeBody(configuration: Configuration) -> some View { StyledBody(configuration: configuration, strong: strong) }
+
+    private struct StyledBody: View {
+        let configuration: ButtonStyleConfiguration
+        let strong: Bool
+        @State private var hover = false
+        @Environment(\.isEnabled) private var enabled
+
+        var body: some View {
+            configuration.label
+                .font(strong ? HaloFont.bodyStrong : HaloFont.body)
+                .foregroundStyle(strong || hover ? HaloColor.ink : HaloColor.ink2)
+                .opacity(configuration.isPressed ? 0.5 : (enabled ? 1 : 0.5))
+                .contentShape(Rectangle().inset(by: -4))
+                .onHover { h in withAnimation(HaloMotion.hover) { hover = h } }
+        }
+    }
+}
+
+// MARK: - Microphone test
 
 /// Runs the microphone only while you're testing it, so Settings never listens on its own.
 @MainActor
@@ -447,68 +665,7 @@ final class MicTester: ObservableObject {
     }
 }
 
-// MARK: - Slides
-
-private struct SlidesPane: View {
-    @ObservedObject private var slides = SlideSync.shared
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            SettingsGroup(footer: "When a Keynote or PowerPoint slideshow is playing, the prompter jumps to the notes for the slide on screen.") {
-                SettingsToggle("Follow Keynote and PowerPoint", isOn: Binding(get: { slides.isFollowing }, set: { on in
-                    if on != slides.isFollowing { slides.toggle() }
-                }))
-                if slides.isFollowing {
-                    SettingsRow("Status") {
-                        Text(slides.status).font(HaloType.sf(12)).foregroundStyle(HaloColor.inkSecondary)
-                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: 320, alignment: .trailing)
-                    }
-                }
-            }
-
-            SettingsGroup("Slide notes", footer: "Turns the presenter notes of the open deck into a new script, one paragraph per slide.") {
-                SettingsRow("Keynote") {
-                    Button("Import notes") { Task { await SlideSync.shared.importOpenDeck(from: .keynote) } }
-                        .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
-                }
-                SettingsRow("PowerPoint") {
-                    Button("Import notes") { Task { await SlideSync.shared.importOpenDeck(from: .powerpoint) } }
-                        .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
-                }
-            }
-        }
-    }
-}
-
 // MARK: - Shortcuts
-
-private struct ShortcutsPane: View {
-    @State private var recording: HotkeyAction?
-    @State private var revision = 0
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SettingsGroup(footer: "These work in any app, even with Zoom or Keynote in front. Click a shortcut and press the new keys. Delete turns it off. Esc cancels.") {
-                ForEach(HotkeyAction.allCases, id: \.self) { a in
-                    SettingsRow(ShortcutRecorder.label(a)) {
-                        HStack(spacing: HaloSpace.s) {
-                            if GlobalHotkeys.shared.conflicts.contains(a) {
-                                Text("Used by another app").haloText(.caption).foregroundStyle(HaloColor.skipped)
-                            }
-                            ShortcutRecorder(action: a, recording: $recording) { revision += 1 }
-                        }
-                    }
-                }
-            }
-            .id(revision)
-            HStack {
-                Spacer()
-                Button("Restore defaults") { HotkeyStore.resetToDefaults(); revision += 1 }
-                    .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
-            }
-        }
-    }
-}
 
 /// A global shortcut shown as plain text ("⌥ Space"), like a menu. Click to record a new one.
 struct ShortcutRecorder: View {
@@ -543,28 +700,28 @@ struct ShortcutRecorder: View {
         } label: {
             Group {
                 if isRecording {
-                    Text("Type a shortcut").foregroundStyle(HaloColor.inkSecondary)
+                    Text("Type a shortcut").foregroundStyle(HaloColor.ink2)
                 } else if let combo = HotkeyStore.binding(for: action) {
                     Text(Self.text(combo)).foregroundStyle(HaloColor.ink)
                 } else {
-                    Text("None").foregroundStyle(HaloColor.inkTertiary)
+                    Text("None").foregroundStyle(HaloColor.ink3)
                 }
             }
-            .font(HaloType.sf(13))
-            .padding(.horizontal, 10)
-            .frame(minWidth: 110, minHeight: 26, alignment: .trailing)
+            .font(HaloFont.body)
+            .padding(.horizontal, 6)
+            .frame(minWidth: 96, minHeight: 22, alignment: .leading)
             .background {
-                RoundedRectangle(cornerRadius: HaloRadius.control, style: .continuous)
-                    .fill(isRecording || hover ? HaloColor.well : .clear)
-                    .overlay(RoundedRectangle(cornerRadius: HaloRadius.control, style: .continuous)
-                        .strokeBorder(isRecording ? HaloColor.ink.opacity(0.55) : .clear, lineWidth: 1.5))
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isRecording ? HaloColor.selected : (hover ? HaloColor.hover : .clear))
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .padding(.leading, -6)
         .onHover { hover = $0 }
         .onChange(of: recording) { _, r in if r != action { removeMonitor() } }
         .onDisappear { removeMonitor() }
+        .help("Click, then press the new keys. Delete turns it off; Esc cancels.")
         .accessibilityLabel("\(Self.label(action)) shortcut")
     }
 
@@ -594,93 +751,6 @@ struct ShortcutRecorder: View {
     }
 }
 
-// MARK: - Privacy
-
-private struct PrivacyPane: View {
-    @EnvironmentObject var model: AppModel
-    @ObservedObject private var hidden = InvisibilityResultStore.shared
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            SettingsGroup(footer: "Apple doesn't promise every app respects this, so check before you present, and again after a macOS update.") {
-                SettingsToggle("Hide from screen share and recordings", isOn: $model.settings.hideFromScreenShare)
-                SettingsRow("Last check", detail: lastCheckDetail) {
-                    Button("Check now") { InvisibilityCheck.runAndPresent() }
-                        .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
-                }
-            }
-
-            SettingsGroup("Permissions", footer: "Halo has no account and uploads nothing. Speech is recognised on this Mac.") {
-                permissionRow("Microphone", granted: micStatus, pane: "Privacy_Microphone")
-                permissionRow("Speech recognition", granted: speechStatus, pane: "Privacy_SpeechRecognition")
-                permissionRow("Screen recording", granted: InvisibilityCheck.hasPermission ? true : nil,
-                              pane: "Privacy_ScreenCapture", note: "Only for the check")
-            }
-        }
-    }
-
-    private var lastCheckDetail: String {
-        guard let r = hidden.last else { return "Not run yet" }
-        let when = r.date.formatted(.dateTime.weekday(.wide).hour().minute())
-        switch r.verdict {
-        case .hidden: return "Hidden from screen share, \(when)"
-        case .visible: return "Visible in screen share, \(when)"
-        case .permissionNeeded: return "Needs Screen Recording permission"
-        case .inconclusive, .failed: return "Didn't finish, \(when)"
-        }
-    }
-
-    /// true = allowed, false = denied, nil = not asked yet.
-    private var micStatus: Bool? {
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: true
-        case .notDetermined: nil
-        default: false
-        }
-    }
-
-    private var speechStatus: Bool? {
-        switch SFSpeechRecognizer.authorizationStatus() {
-        case .authorized: true
-        case .notDetermined: nil
-        default: false
-        }
-    }
-
-    private func permissionRow(_ label: String, granted: Bool?, pane: String, note: String? = nil) -> some View {
-        SettingsRow(label, detail: note) {
-            HStack(spacing: 10) {
-                switch granted {
-                case true?:
-                    Label("Allowed", systemImage: "checkmark.circle.fill").labelStyle(PermissionLabelStyle(color: HaloColor.covered))
-                case false?:
-                    Label("Off", systemImage: "xmark.circle").labelStyle(PermissionLabelStyle(color: HaloColor.skipped))
-                case nil:
-                    Text("Not asked yet").font(HaloType.sf(12)).foregroundStyle(HaloColor.inkSecondary)
-                }
-                if granted != true {
-                    Button("Open System Settings") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
-                            NSWorkspace.shared.open(url)
-                        }
-                    }
-                    .buttonStyle(HaloButtonStyle(kind: .secondary, compact: true))
-                }
-            }
-        }
-    }
-}
-
-private struct PermissionLabelStyle: LabelStyle {
-    var color: Color
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 5) {
-            configuration.icon.font(.system(size: 12, weight: .medium)).foregroundStyle(color)
-            configuration.title.font(HaloType.sf(12)).foregroundStyle(HaloColor.inkSecondary)
-        }
-    }
-}
-
 // MARK: - Options
 
 struct ScreenOption: Identifiable {
@@ -690,11 +760,8 @@ struct ScreenOption: Identifiable {
     @MainActor static func all() -> [ScreenOption] {
         NSScreen.screens.compactMap { sc in
             guard let id = sc.displayID else { return nil }
-            var tags: [String] = []
-            if sc.hasNotch { tags.append("notch") } else if sc.isBuiltIn { tags.append("built-in") }
-            if sc == NSScreen.screens.first { tags.append("menu bar") }
-            let size = "\(Int(sc.frame.width))×\(Int(sc.frame.height))"
-            return ScreenOption(id: id, label: "\(sc.localizedName), \(size)" + (tags.isEmpty ? "" : " (\(tags.joined(separator: ", ")))"))
+            let size = "\(Int(sc.frame.width)) × \(Int(sc.frame.height))"
+            return ScreenOption(id: id, label: "\(sc.localizedName), \(size)")
         }
     }
 }
@@ -705,4 +772,13 @@ struct LanguageOption: Identifiable {
     static let all: [LanguageOption] = SFSpeechRecognizer.supportedLocales()
         .map { LanguageOption(id: $0.identifier, name: Locale.current.localizedString(forIdentifier: $0.identifier) ?? $0.identifier) }
         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+}
+
+// MARK: - Shared with the rehearsal report
+
+extension View {
+    /// Row padding kept for the rehearsal report's settings rows.
+    func settingsRowPadding() -> some View {
+        padding(.horizontal, HaloSpace.l).padding(.vertical, 6).frame(minHeight: 44)
+    }
 }
