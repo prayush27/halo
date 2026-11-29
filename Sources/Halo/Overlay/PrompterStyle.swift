@@ -66,6 +66,8 @@ extension PrompterFontStyle {
     /// Font for spoken text at `size`.
     func nsFont(size: CGFloat) -> NSFont {
         switch self {
+        case .standard:
+            return NSFont.systemFont(ofSize: size, weight: .medium)
         case .rounded:
             let base = NSFont.systemFont(ofSize: size, weight: .semibold)
             return base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: size) } ?? base
@@ -87,6 +89,7 @@ extension PrompterFontStyle {
     /// Extra letter spacing (points per glyph).
     func tracking(size: CGFloat) -> CGFloat {
         switch self {
+        case .standard: -0.015 * size
         case .rounded: 0.1
         case .serif: 0.15
         case .legible: size * 0.035
@@ -96,6 +99,7 @@ extension PrompterFontStyle {
     /// SwiftUI font for points mode and labels.
     func swiftUIFont(size: CGFloat, weight: Font.Weight = .semibold) -> Font {
         switch self {
+        case .standard: .system(size: size, weight: weight == .semibold ? .medium : weight)
         case .rounded: .system(size: size, weight: weight, design: .rounded)
         case .serif: Font(HaloType.nsManuscript(size, weight: weight == .semibold ? 500 : 400))
         case .legible: .custom("Verdana", size: size * 0.94)
