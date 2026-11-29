@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-benchmark:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: swift --version
+      - name: Build the app
+        run: swift build -c release --product Halo
+      - name: Checks and voice-follow benchmark
+        # Exits non-zero if any unit check or gated benchmark scenario fails.
+        run: swift run -c release HaloChecks --baselines
+      - name: Bundle
+        run: scripts/bundle.sh release

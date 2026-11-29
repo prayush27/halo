@@ -1,0 +1,36 @@
+name: Bug report
+description: Something isn't working.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what Halo did instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [Voice follow, Talking points, Screen-share hiding, Slide follow, Import, Editor, Other]
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "26.2"
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Mac and display setup
+      placeholder: "MacBook Air M3 with notch / external display + Logitech webcam"
+  - type: textarea
+    id: details
+    attributes:
+      label: Script, self-test report or logs
+      description: For voice follow, a sample of the script and what you said. For screen sharing, paste the copied self-test report and the app you shared with.
+      render: text

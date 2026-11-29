@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         Integrations.didLaunch()
         HaloLaunch.didFinishLaunching()
         EditorRenders.runIfRequested() // [Editor] --snapshot-editor=DIR renders the editor in light/dark states
+        DemoRecorder.runIfRequested() // --demo --record-demo=DIR renders the live prompter to frames for the README
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

@@ -45,7 +45,7 @@ public struct ScriptDocument: Codable, Identifiable, Equatable, Sendable {
 
         [this line is a stage direction — Halo won't wait for you to say it]
 
-        Nobody on your screen share can see me. Press the eye button any time to check.
+        Most screen shares can't see me. Press the eye button any time to check yours.
 
         Write your own script in the editor, press Start, and you're live.
         """
