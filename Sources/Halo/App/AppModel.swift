@@ -11,7 +11,7 @@ final class AppModel: ObservableObject {
     // MARK: Library
     @Published var documents: [ScriptDocument]
     @Published var selectedID: UUID?
-    @Published var settings: HaloSettings { didSet { if settings != oldValue { store.save(settings); onSettingsChanged?() } } }
+    @Published var settings: HaloSettings { didSet { if settings != oldValue { store.save(settings); onSettingsChanged?(); applyLiveSpeechSettings(from: oldValue) } } }
 
     // MARK: Live session
     @Published private(set) var isLive = false
@@ -254,6 +254,17 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: Speech
+
+    /// Follow mode or language changed mid-session: start, stop or restart the mic to match (manual = no mic).
+    private func applyLiveSpeechSettings(from old: HaloSettings) {
+        guard isLive, !isPaused, simulator == nil else { return }
+        let wantsMic = settings.followMode != .manual
+        let hadMic = old.followMode != .manual
+        let localeChanged = old.localeIdentifier != settings.localeIdentifier
+        guard wantsMic != hadMic || (wantsMic && localeChanged) else { return }
+        speech.stop()
+        if wantsMic { startListening() }
+    }
 
     private func startListening() {
         speech.onTranscript = { [weak self] u in self?.handle(u) }
