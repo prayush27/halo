@@ -5,9 +5,10 @@ import Speech
 import SwiftUI
 import HaloCore
 
-// Settings (DESIGN-v3). A small window in the manner of a classic Mac preference pane: the notch hangs from
-// the top edge showing your words exactly as the prompter will, and under it a short grid of controls with
-// right-aligned labels. Everything else sits one level down, behind "More…". No cards, no grouped boxes.
+// Settings (DESIGN-v4 "Light"). A small dark window in the manner of a classic Mac preference pane: the real
+// prompter hangs from the top edge showing your words exactly as they will look live, and its light falls
+// down the window onto a short grid of controls with right-aligned labels. Groups are separated by air and a
+// single `rim` hairline, never boxes. Everything else sits one level down, behind "More…".
 
 enum SettingsPage: String, CaseIterable, Identifiable {
     case main, more
@@ -37,7 +38,11 @@ struct SettingsView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            HaloColor.window
+            VoidBackground()
+            // The prompter's light spills from under it, down onto the controls.
+            SoftStageLight(intensity: page == .main ? 1.15 : 0.55, reach: 440)
+                .padding(.top, page == .main ? 72 : 0)
+                .animation(HaloMotion.ui, value: page)
             if page == .main {
                 MainPage(previewPlaying: previewPlaying) { go(.more) }
                     .fixedSize(horizontal: false, vertical: true)
@@ -62,14 +67,16 @@ struct SettingsView: View {
         }
         .frame(width: Self.width, height: height, alignment: .top)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(HaloColor.window)
+        .background(LightColor.void)
+        .environment(\.colorScheme, .dark)
         .background(WindowConfigurator { [page, previewPlaying, windowRef] w in
             // AppDelegate builds a plain titled window; reshape it once into an edge-to-edge window.
             guard !w.styleMask.contains(.fullSizeContentView) else { windowRef.window = w; return }
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
             w.isMovableByWindowBackground = true
-            w.backgroundColor = HaloColor.windowNS
+            w.backgroundColor = NSColor(hex: 0x050506)
+            w.appearance = NSAppearance(named: .darkAqua)
             DispatchQueue.main.async {
                 w.styleMask.insert(.fullSizeContentView)
                 w.haloSetContent(SettingsView(page: page, previewPlaying: previewPlaying)
@@ -108,12 +115,13 @@ private struct MainPage: View {
     var previewPlaying: Bool
     var more: () -> Void
     @State private var showResult = false
+    @State private var shown = false
     private var s: Binding<HaloSettings> { $model.settings }
 
     var body: some View {
         VStack(spacing: 0) {
             NotchPreview(settings: model.settings, playing: previewPlaying)
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 14) {
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 16) {
                 GridRow {
                     FormLabel("Text size")
                     ValueSlider(value: s.fontSize, range: 14...56, step: 1) { "\(Int($0)) pt" }
@@ -171,18 +179,20 @@ private struct MainPage: View {
                     Checkbox("Mirror text", isOn: s.mirror)
                         .help("Flips the words for a beam-splitter glass")
                 }
-                GroupGap(height: 2)
                 GridRow(alignment: .firstTextBaseline) {
                     Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
                     Button("More…", action: more).buttonStyle(TextActionStyle())
                 }
+                .padding(.top, 8)
             }
-            .padding(.top, 20)
-            .padding(.bottom, 28)
+            .padding(.top, 24)
+            .padding(.bottom, 32)
             .padding(.trailing, FormMetrics.labelWidth * 0.35)
             .animation(HaloMotion.ui, value: model.settings.followMode)
+            .lightEntrance(shown)
         }
         .frame(width: SettingsView.width)
+        .onAppear { shown = true }
     }
 
     private var followHelp: String {
@@ -224,6 +234,15 @@ private struct NotchPreview: View {
                                       elapsed: 4, wpm: nil)
         content.followMode = s.followMode
         return PrompterSurface(content: content, metrics: metrics, expanded: true)
+            // The camera, where the hardware has it: centred in the notch band, a little right.
+            .overlay(alignment: .top) {
+                HStack(spacing: 6) {
+                    CameraLens(diameter: 9)
+                    Circle().fill(Color.white.opacity(0.06)).frame(width: 3, height: 3)
+                }
+                .frame(height: notch.height)
+                .offset(x: 14, y: -1)
+            }
             .scaleEffect(scale, anchor: .top)
             .frame(width: metrics.panelSize.width * scale, height: metrics.panelSize.height * scale, alignment: .top)
             .frame(width: SettingsView.width, height: Self.height, alignment: .top)
@@ -289,7 +308,7 @@ private struct MorePage: View {
 
     var body: some View {
         ScrollView {
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 14) {
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 16) {
                 // Listening.
                 GridRow(alignment: .firstTextBaseline) {
                     FormLabel("Microphone")
@@ -516,18 +535,24 @@ private struct FormLabel: View {
     init(_ text: String) { self.text = text }
     var body: some View {
         Text(text + ":")
-            .font(HaloFont.body)
-            .foregroundStyle(HaloColor.ink2)
+            .font(LightType.body)
+            .foregroundStyle(LightColor.ink2)
             .frame(width: FormMetrics.labelWidth, alignment: .trailing)
             .gridColumnAlignment(.trailing)
     }
 }
 
-/// Extra air between groups of rows. Space does the grouping; no boxes, no rules.
+/// Between groups of rows: air and one `rim` hairline across the form (DESIGN-v4: the rim separates layers
+/// instead of boxes). Spans the grid without widening it.
 private struct GroupGap: View {
-    var height: CGFloat = 10
     var body: some View {
-        Color.clear.frame(height: height)
+        Rectangle()
+            .fill(LightColor.rim)
+            .frame(height: 1)
+            .padding(.vertical, 8)
+            .padding(.leading, FormMetrics.labelWidth * 0.35)
+            .gridCellUnsizedAxes(.horizontal)
+            .accessibilityHidden(true)
     }
 }
 
@@ -538,7 +563,7 @@ private struct Checkbox: View {
     init(_ label: String, isOn: Binding<Bool>) { self.label = label; _isOn = isOn }
     var body: some View {
         Toggle(isOn: $isOn) {
-            Text(label).font(HaloFont.body).foregroundStyle(HaloColor.ink)
+            Text(label).font(LightType.body).foregroundStyle(LightColor.ink)
         }
         .toggleStyle(.checkbox)
         .tint(HaloColor.ink)
@@ -563,7 +588,7 @@ private struct ValueSlider<V: BinaryFloatingPoint>: View where V.Stride: BinaryF
             .labelsHidden()
             .tint(HaloColor.ink)
             .frame(width: FormMetrics.sliderWidth)
-            Text(format(value)).font(HaloFont.duration).foregroundStyle(HaloColor.ink2)
+            Text(format(value)).font(HaloFont.duration).foregroundStyle(LightColor.ink2)
                 .frame(width: FormMetrics.valueWidth, alignment: .leading)
         }
     }
@@ -588,7 +613,7 @@ private struct TextChoice<Value: Hashable>: View {
                 Button { withAnimation(HaloMotion.ui) { selection = value } } label: {
                     Text(label)
                         .font(font(value))
-                        .foregroundStyle(on ? HaloColor.ink : HaloColor.ink3)
+                        .foregroundStyle(on ? LightColor.ink : LightColor.ink3)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

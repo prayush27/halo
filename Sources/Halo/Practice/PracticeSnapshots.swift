@@ -19,6 +19,7 @@ enum PracticeSnapshots {
 
     private static func run(_ dir: URL) async {
         PracticeLibrary.shared.ephemeral = true
+        PracticePlaybackWindow.snapshot = true
         try? await Task.sleep(for: .milliseconds(400))
         for w in NSApp.windows where w.isVisible { w.orderOut(nil) }
 

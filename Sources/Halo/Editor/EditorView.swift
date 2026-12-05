@@ -2,10 +2,11 @@ import AppKit
 import SwiftUI
 import HaloCore
 
-// The editor (DESIGN-v3): the same window, the list slid away, a plain writing surface at full width.
-// Title in 22 Semibold, a quiet "Script / Talking points" text toggle under it, the body in SF Pro Text 17
-// at a 640 pt measure. The window notch (drawn by MainRootView) stays at the top as the go-live control.
-// One line at the bottom: "612 words · about 4 min". Follow mode and everything else live in menus.
+// The editor (DESIGN-v4 "Light"): the same window, the list slid away. The page sits in the light the camera
+// casts: the lens hangs at the top centre, `StageLight` falls from it onto the title (40 pt Semibold) and the
+// body (SF Pro Text 17, 1.5 line height, a ~68-character measure, centred). The one floating thing is a glass
+// cluster at the bottom: the word count, Practice and Go live (the only tinted control). Follow mode and the
+// rest live in the "…" menu.
 
 /// Editor UI state that more than one view (and the menus) touch.
 @MainActor
@@ -24,11 +25,13 @@ struct EditorView: View {
     @EnvironmentObject var model: AppModel
     let docID: UUID
     @ObservedObject private var places = ReadingPlaces.shared
+    @ObservedObject private var practice = PracticeSession.shared
     @State private var dropTargeted = false
+    @State private var shown = false
 
     var body: some View {
         ZStack(alignment: .top) {
-            LightColor.void
+            VoidBackground()
             if let doc = model.documents.first(where: { $0.id == docID }) {
                 ManuscriptEditor(text: doc.body, mode: doc.mode,
                                  liveParagraph: liveParagraph(doc),
@@ -42,17 +45,46 @@ struct EditorView: View {
                     EditorHeader(docID: docID).environmentObject(model)
                 }
                 .id(docID)
+                .tourAnchor(.stage)
+                .lightEntrance(shown)
             }
-            // Text scrolling up fades out under the titlebar and the notch instead of being cut.
+            // Text scrolling up dissolves into the dark under the lens instead of being cut; the same at the
+            // bottom, under the glass cluster.
             LinearGradient(colors: [LightColor.void, LightColor.void.opacity(0)], startPoint: .top, endPoint: .bottom)
-                .frame(height: 64)
+                .frame(height: 88)
                 .allowsHitTesting(false)
-            VStack { Spacer(); EditorFooter(docID: docID) }
+            VStack(spacing: 0) {
+                Spacer()
+                LinearGradient(stops: [.init(color: LightColor.void.opacity(0), location: 0),
+                                       .init(color: LightColor.void.opacity(0.9), location: 0.45),
+                                       .init(color: LightColor.void, location: 0.6)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 140)
+            }
+            .allowsHitTesting(false)
+            // The light the camera casts, over everything on the page (it adds; it never darkens).
+            SoftStageLight(mode: lensMode, level: CGFloat(model.inputLevel))
+            LensNotch(mode: lensMode)
+            VStack {
+                Spacer()
+                EditorBar(docID: docID)
+                    .padding(.bottom, 24)
+                    .lightEntrance(shown, delay: 0.16)
+            }
         }
         .ignoresSafeArea()
+        .environment(\.colorScheme, .dark)
+        .onAppear { shown = true }
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { IntegrationUI.handleDrop($0) }
         .onChange(of: dropTargeted) { _, t in HomeDrop.shared.targeted = t }
         .onChange(of: model.position) { _, p in rememberPlace(p) }
+    }
+
+    /// Asleep never: the lens is awake while you write, red while this script is live, and shows the green
+    /// LED while Practice films.
+    private var lensMode: LensMode {
+        if practice.isRecording { return .recording }
+        return model.isLive(docID) ? .live : .awake
     }
 
     /// Remembers the paragraph you're on, so the margin can show where you left off next time.
@@ -76,7 +108,7 @@ struct EditorView: View {
 
 // MARK: - Header
 
-/// Title (22 Semibold) and the quiet mode toggle under it. Both scroll with the text.
+/// Title (40 pt Semibold, in the light) and the quiet mode toggle under it. Both scroll with the text.
 struct EditorHeader: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var state = EditorState.shared
@@ -85,7 +117,7 @@ struct EditorHeader: View {
 
     var body: some View {
         let doc = model.documents.first { $0.id == docID }
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             TextField("", text: Binding(
                 get: { doc?.title ?? "" },
                 set: { new in
@@ -93,15 +125,15 @@ struct EditorHeader: View {
                     d.title = new; model.selectedDocument = d
                 }))
                 .textFieldStyle(.plain)
-                .font(HaloFont.title)
-                .tracking(HaloFont.titleTracking)
-                .foregroundStyle(HaloColor.ink)
+                .font(LightType.stageTitle)
+                .tracking(-1)
+                .foregroundStyle(LightColor.ink)
                 .focused($titleFocused)
                 .onSubmit { focusPage() }
                 .background(alignment: .leading) {
                     if (doc?.title ?? "").isEmpty {
-                        Text("Untitled").font(HaloFont.title).tracking(HaloFont.titleTracking)
-                            .foregroundStyle(HaloColor.ink3).allowsHitTesting(false)
+                        Text("Untitled").font(LightType.stageTitle).tracking(-1)
+                            .foregroundStyle(LightColor.ink3).allowsHitTesting(false)
                     }
                 }
                 .accessibilityLabel("Title")
@@ -139,8 +171,8 @@ struct ModeToggle: View {
     private func option(_ m: PromptMode, _ label: String) -> some View {
         Button { set(m) } label: {
             Text(label)
-                .font(HaloFont.body)
-                .foregroundStyle(m == mode ? HaloColor.ink : HaloColor.ink3)
+                .font(LightType.body)
+                .foregroundStyle(m == mode ? LightColor.ink : LightColor.ink3)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -149,32 +181,76 @@ struct ModeToggle: View {
     }
 }
 
-// MARK: - Footer
+// MARK: - Glass cluster
 
-/// One line in ink3: "612 words · about 4 min" (or "6 points"). A problem to report replaces it.
-struct EditorFooter: View {
+/// The floating cluster at the bottom of the page: "612 words · about 4 min" as quiet text (no glass: it's
+/// information, not a control), then Practice and Go live in one `GlassEffectContainer`, so the two buttons
+/// read as one object of glass. Go live is the only tinted control (Stop while this script is live). A problem
+/// to report replaces the word count until dismissed.
+struct EditorBar: View {
     @EnvironmentObject var model: AppModel
+    @ObservedObject private var practice = PracticeSession.shared
     let docID: UUID
 
     var body: some View {
+        let doc = model.documents.first { $0.id == docID }
+        let live = model.isLive(docID)
+        let empty = doc.map { ScriptStats($0, wpm: model.deskWPM).isEmpty } ?? true
+        GlassEffectContainer(spacing: 12) {
+            HStack(spacing: 8) {
+                status(doc)
+                Button { if let doc { PracticeSession.shared.start(doc) } } label: {
+                    Label("Practice", systemImage: "camera")
+                        .labelStyle(.titleAndIcon)
+                }
+                .lightGlassButton()
+                .disabled(empty || model.isLive || practice.isRecording)
+                .help("Film a run so you can watch yourself back (⌥⌘↩)")
+                .tourAnchor(.practice)
+                Button { if let doc { Self.goLive(doc) } } label: {
+                    Text(live ? "Stop" : "Go live")
+                        .frame(minWidth: 64)
+                        .contentTransition(.interpolate)
+                }
+                .lightGlassButton(prominent: true)
+                .disabled(!live && empty)
+                .help(live ? "Stop" : "Go live (⌘↩)")
+                .tourAnchor(.goLive)
+            }
+        }
+        .controlSize(.large)
+        .animation(HaloMotion.ui, value: live)
+    }
+
+    @ViewBuilder
+    private func status(_ doc: ScriptDocument?) -> some View {
         Group {
             if let msg = model.statusMessage {
                 Button { model.statusMessage = nil } label: {
-                    Text(msg).foregroundStyle(HaloColor.ink2)
+                    Text(msg).foregroundStyle(LightColor.ink)
                 }
                 .buttonStyle(.plain)
                 .help("Dismiss")
-            } else if let doc = model.documents.first(where: { $0.id == docID }) {
-                Text(line(doc)).foregroundStyle(HaloColor.ink3)
+            } else if let doc {
+                Text(line(doc)).foregroundStyle(LightColor.ink2)
+                    .contentTransition(.numericText())
+                    .animation(HaloMotion.ui, value: line(doc))
             }
         }
-        .font(HaloFont.secondary)
+        .font(LightType.secondary)
         .monospacedDigit()
         .lineLimit(1)
-        .padding(.top, 24).padding(.bottom, 14)
-        .frame(maxWidth: .infinity)
-        .background(LinearGradient(colors: [LightColor.void.opacity(0), LightColor.void],
-                                   startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.55)).allowsHitTesting(false))
+        .padding(.trailing, 8)
+    }
+
+    /// Goes live with this script (resuming where you left off, unless that was the end), or stops.
+    static func goLive(_ d: ScriptDocument) {
+        let m = AppModel.shared
+        if m.isLive(d.id) { m.stop(); return }
+        guard !ScriptStats(d, wpm: m.deskWPM).isEmpty else { return }
+        m.selectedID = d.id
+        m.start(d)
+        if d.mode == .script, let p = ReadingProgress.shared[d.id], !p.finished, p.word > 0 { m.jump(toWord: p.word) }
     }
 
     private func line(_ doc: ScriptDocument) -> String {
@@ -186,7 +262,7 @@ struct EditorFooter: View {
             }
             return parts.joined(separator: " · ")
         }
-        guard s.words > 0 else { return "" }
+        guard s.words > 0 else { return "No words yet" }
         let minutes = Double(s.words) / model.deskWPM
         let about = minutes < 1 ? "under a minute" : "about \(Int(minutes.rounded())) min"
         return "\(s.words.formatted()) word\(s.words == 1 ? "" : "s") · \(about)"

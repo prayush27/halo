@@ -2,7 +2,9 @@ import AppKit
 import SwiftUI
 import HaloCore
 
-/// `--snapshot-editor=DIR`: renders the real main window with the editor open (light + dark) through
+/// `--snapshot-editor=DIR`: renders the real main window with the editor open (dark only: the editor is always
+/// dark), plus the editor view alone in a window of the same size (`editor-NAME-alone.png`: what the editor
+/// itself draws, without Home's chrome over it), through
 /// `cacheDisplay` (which, unlike ImageRenderer, draws the AppKit NSTextView). Swaps sample scripts
 /// (`SampleScripts`) into the model in memory only and exits without saving anything.
 /// Add `--snapshot-only=NAME` to render one state (prefix match: script, points, empty, live…).
@@ -42,12 +44,16 @@ enum EditorRenders {
                 try? await Task.sleep(for: .milliseconds(700))
                 nav.openEditor(id: id)
             }
-            for scheme in ["dark", "light"] {
-                w.appearance = NSAppearance(named: scheme == "dark" ? .darkAqua : .aqua)
-                try? await Task.sleep(for: .milliseconds(900))
-                w.makeFirstResponder(nil)
-                HomeSnapshots.capture(w, to: dir.appendingPathComponent("editor-\(name)-\(scheme).png"))
-            }
+            w.appearance = NSAppearance(named: .darkAqua)
+            try? await Task.sleep(for: .milliseconds(900))
+            w.makeFirstResponder(nil)
+            HomeSnapshots.capture(w, to: dir.appendingPathComponent("editor-\(name)-dark.png"))
+            let a = alone(id)
+            try? await Task.sleep(for: .milliseconds(900))
+            a.makeFirstResponder(nil)
+            HomeSnapshots.capture(a, to: dir.appendingPathComponent("editor-\(name)-alone.png"))
+            a.orderOut(nil)
+            w.makeKeyAndOrderFront(nil)
         }
 
         await shot("script", open: docs[0].id)
@@ -76,5 +82,26 @@ enum EditorRenders {
         print("editor snapshots written to \(dir.path)")
         fflush(stdout)
         exit(0)
+    }
+
+    /// The editor view on its own, in a window like the main one.
+    private static func alone(_ id: UUID) -> NSWindow {
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: HomeSnapshots.size),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                         backing: .buffered, defer: false)
+        w.titleVisibility = .hidden
+        w.titlebarAppearsTransparent = true
+        w.isReleasedWhenClosed = false
+        w.level = .floating
+        w.appearance = NSAppearance(named: .darkAqua)
+        let host = NSHostingView(rootView: EditorView(docID: id).environmentObject(AppModel.shared)
+            .environment(\.haloSnapshot, true))
+        host.sizingOptions = []
+        host.safeAreaRegions = []
+        w.contentView = host
+        w.setContentSize(HomeSnapshots.size)
+        w.setFrameOrigin(NSPoint(x: 60, y: 60))
+        w.makeKeyAndOrderFront(nil)
+        return w
     }
 }

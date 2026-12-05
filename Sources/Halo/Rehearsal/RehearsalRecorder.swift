@@ -35,6 +35,8 @@ struct RehearsalReport: Equatable {
     var strip: [Double] = []
     /// Script mode: roughly when each new paragraph began (seconds into the run).
     var paragraphTimes: [Double] = []
+    /// Roughly when each counted filler was said (seconds into the run), for the ticks under the pace strip.
+    var fillerTimes: [Double] = []
 
     struct Pause: Equatable {
         var at: TimeInterval
@@ -197,14 +199,21 @@ final class RehearsalRecorder: ObservableObject {
     static func makeReport(title: String, mode: PromptMode, duration: TimeInterval, heard: [String],
                            samples: [(t: TimeInterval, n: Int)], scriptWords: [ScriptWord], position: Int,
                            points: [PointState]) -> RehearsalReport {
-        // Fillers.
+        // Fillers, and roughly when each was said: when the heard word count first reached it.
         var fillers: [String: Int] = [:]
+        var fillerAt: [String: [Double]] = [:]
+        let timeline = Timeline.monotone(samples)
+        func time(ofWord i: Int) -> Double { timeline.first { $0.n > i }?.t ?? duration }
         for (i, w) in heard.enumerated() {
             if singleFillers.contains(w) {
                 let key = ["umm": "um", "uhh": "uh", "erm": "um", "er": "uh"][w] ?? w
                 fillers[key, default: 0] += 1
+                fillerAt[key, default: []].append(time(ofWord: i))
             }
-            if w == "you", i + 1 < heard.count, heard[i + 1] == "know" { fillers["you know", default: 0] += 1 }
+            if w == "you", i + 1 < heard.count, heard[i + 1] == "know" {
+                fillers["you know", default: 0] += 1
+                fillerAt["you know", default: []].append(time(ofWord: i))
+            }
         }
         // "like", "so" and "you know" are often real words: in script mode, don't count the ones the script
         // itself asked you to say.
@@ -235,6 +244,8 @@ final class RehearsalRecorder: ObservableObject {
                                      paceSeries: series, bucketSeconds: bucket, fillers: fillers)
         report.pauses = Timeline.pauses(samples)
         report.strip = Timeline.strip(samples, duration: duration, pauses: report.pauses)
+        // Script words that were discounted above drop out of the ticks too (the latest ones are kept).
+        report.fillerTimes = fillers.flatMap { k, n in (fillerAt[k] ?? []).suffix(n) }.sorted()
         switch mode {
         case .script where !scriptWords.isEmpty:
             var bag: [String: Int] = [:]
