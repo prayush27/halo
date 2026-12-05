@@ -112,6 +112,9 @@ final class RehearsalRecorder: ObservableObject {
     private var segment: [String] = []
     private var samples: [(t: TimeInterval, n: Int)] = []
     private var sessionStart: Date?
+    /// Paused time is excluded from the session clock, so duration and WPM reflect speaking time.
+    private var pausedAt: Date?
+    private var pausedTotal: TimeInterval = 0
     private var title = ""
     private var mode: PromptMode = .script
     private var cancellables: Set<AnyCancellable> = []
@@ -130,16 +133,23 @@ final class RehearsalRecorder: ObservableObject {
             guard let self else { return }
             if live { self.begin(model) } else { self.finish(model) }
         }.store(in: &cancellables)
+        model.$isPaused.removeDuplicates().sink { [weak self] paused in
+            guard let self, self.sessionStart != nil else { return }
+            if paused { self.pausedAt = self.pausedAt ?? Date() }
+            else if let p = self.pausedAt { self.pausedTotal += Date().timeIntervalSince(p); self.pausedAt = nil }
+        }.store(in: &cancellables)
     }
 
     private func begin(_ model: AppModel) {
         committed = []; segment = []; samples = []; liveWPM = nil
-        sessionStart = Date()
+        sessionStart = Date(); pausedAt = nil; pausedTotal = 0
         title = model.liveDocument?.title ?? "Session"
         mode = model.liveDocument?.mode ?? .script
     }
 
-    private var sessionTime: TimeInterval { sessionStart.map { Date().timeIntervalSince($0) } ?? 0 }
+    private var sessionTime: TimeInterval {
+        sessionStart.map { max(0, (pausedAt ?? Date()).timeIntervalSince($0) - pausedTotal) } ?? 0
+    }
 
     func ingest(_ u: TranscriptUpdate) {
         if sessionStart == nil { sessionStart = Date() }
@@ -160,7 +170,7 @@ final class RehearsalRecorder: ObservableObject {
     }
 
     private func finish(_ model: AppModel) {
-        defer { sessionStart = nil; liveWPM = nil }
+        defer { sessionStart = nil; pausedAt = nil; pausedTotal = 0; liveWPM = nil }
         let heard = committed + segment
         let duration = max(model.elapsed, sessionTime)
         guard duration >= 5, heard.count >= 5 else { return }
