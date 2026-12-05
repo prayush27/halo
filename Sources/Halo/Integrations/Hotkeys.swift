@@ -38,6 +38,11 @@ struct KeyCombo: Codable, Equatable, Sendable {
 
     static let hyper = UInt32(controlKey | optionKey | cmdKey)
 
+    /// Global shortcuts need ⌘ or ⌃ (F-keys excepted): Shift- or Option-only combos would swallow ordinary typing.
+    var isAllowedGlobally: Bool {
+        modifiers & UInt32(cmdKey | controlKey) != 0 || ShortcutText.fKeys.contains(Int(keyCode))
+    }
+
     var display: String {
         var s = ""
         if modifiers & UInt32(controlKey) != 0 { s += "⌃" }
@@ -86,7 +91,7 @@ enum HotkeyStore {
     }
 
     static func binding(for action: HotkeyAction) -> KeyCombo? {
-        if let o = overrides[action.rawValue] { return o }
+        if let o = overrides[action.rawValue] { return o?.isAllowedGlobally == true ? o : nil }
         return defaults[action]
     }
 
@@ -95,6 +100,11 @@ enum HotkeyStore {
     }
 
     /// Rebind (or pass nil to disable). Re-registers immediately.
+    /// The other action already bound to `combo`, if any.
+    static func action(boundTo combo: KeyCombo, except action: HotkeyAction) -> HotkeyAction? {
+        HotkeyAction.allCases.first { $0 != action && binding(for: $0) == combo }
+    }
+
     @MainActor
     static func set(_ combo: KeyCombo?, for action: HotkeyAction) {
         var o = overrides
