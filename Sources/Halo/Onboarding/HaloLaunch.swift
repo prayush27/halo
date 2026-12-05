@@ -24,6 +24,7 @@ enum HaloLaunch {
         let recorder = RehearsalRecorder.shared
         recorder.register()
         recorder.onReport = { RehearsalReportWindow.show($0) }
+        Practice.didFinishLaunching() // [Practice] practice on camera: session observer, menu items, --snapshot-practice=DIR
         addMenuItems()
 
         let args = DebugFlags.args
