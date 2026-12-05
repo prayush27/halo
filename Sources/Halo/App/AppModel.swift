@@ -73,7 +73,7 @@ final class AppModel: ObservableObject {
             guard let newValue, let i = documents.firstIndex(where: { $0.id == newValue.id }) else { return }
             documents[i] = newValue
             documents[i].updatedAt = Date()
-            store.save(documents)
+            store.scheduleSave(documents) // every keystroke lands here: coalesce the writes
         }
     }
 
@@ -140,6 +140,7 @@ final class AppModel: ObservableObject {
     }
 
     func stop() {
+        store.flushPending()
         simulator?.stop(); simulator = nil
         speech.stop()
         ticker?.invalidate(); ticker = nil

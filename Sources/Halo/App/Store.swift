@@ -15,6 +15,11 @@ final class Store {
     private var settingsURL: URL { dir.appendingPathComponent("settings.json") }
     /// False once scripts.json failed to load (fully or partly): the backup must never be refreshed from it.
     private var mayRefreshBackup = true
+    /// The backup is refreshed once per launch (first save), from the file as it was at launch.
+    private var backupRefreshed = false
+    /// Library writes happen here, in order, off the main thread.
+    private let writeQueue = DispatchQueue(label: "halo.store.writes", qos: .utility)
+    private var pendingSave: DispatchWorkItem?
 
     /// Loads the library. Unreadable entries are skipped rather than discarding the whole file; if scripts.json
     /// can't be read at all it is moved aside (scripts.corrupt-<timestamp>.json) and the backup is tried.
@@ -39,15 +44,37 @@ final class Store {
         return [ScriptDocument.welcome]
     }
 
+    /// Saves now: encodes on the caller's thread, writes off-main. Supersedes any pending debounced save.
     func save(_ docs: [ScriptDocument]) {
+        pendingSave?.cancel(); pendingSave = nil
         guard let data = try? JSONEncoder.halo.encode(docs) else { return }
-        // Keep one backup so an update can never lose scripts.
-        if mayRefreshBackup, FileManager.default.fileExists(atPath: docsURL.path) {
-            try? FileManager.default.removeItem(at: backupURL)
-            try? FileManager.default.copyItem(at: docsURL, to: backupURL)
+        // Keep one backup (the library as it was at launch) so an update can never lose scripts.
+        let refreshBackup = mayRefreshBackup && !backupRefreshed
+        backupRefreshed = true
+        let docsURL = docsURL, backupURL = backupURL
+        writeQueue.async {
+            let fm = FileManager.default
+            if refreshBackup, fm.fileExists(atPath: docsURL.path) {
+                try? fm.removeItem(at: backupURL)
+                try? fm.copyItem(at: docsURL, to: backupURL)
+            }
+            try? data.write(to: docsURL, options: .atomic)
         }
-        try? data.write(to: docsURL, options: .atomic)
     }
+
+    /// Debounced save for typing: a burst of edits becomes one write ~0.8 s after the last.
+    func scheduleSave(_ docs: [ScriptDocument]) {
+        pendingSave?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.save(docs) }
+        pendingSave = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: item)
+    }
+
+    /// Writes a pending debounced save now (window close, end of a session).
+    func flushPending() { pendingSave?.perform() }
+
+    /// Blocks until queued writes are on disk (app quit).
+    func waitForWrites() { writeQueue.sync {} }
 
     /// Decodes an array of documents element by element. nil if the file is missing or isn't a JSON array.
     private static func decodeLossy(_ url: URL) -> (docs: [ScriptDocument], skipped: Int)? {
