@@ -49,6 +49,9 @@ final class PracticeScriptView: NSScrollView {
         scrollerStyle = .overlay
         autohidesScrollers = true
         verticalScrollElasticity = .allowed
+        // Room under the last line, so it can rise clear of the column's bottom fade.
+        automaticallyAdjustsContentInsets = false
+        contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 96, right: 0)
         textView.isEditable = false
         textView.isSelectable = false
         textView.drawsBackground = false
@@ -147,7 +150,7 @@ final class PracticeScriptView: NSScrollView {
         guard rect.minY != followedLine else { return }
         followedLine = rect.minY
         let visible = contentView.bounds.height
-        let maxY = max(0, textView.frame.height - visible)
+        let maxY = max(0, textView.frame.height + contentInsets.bottom - visible)
         let y = max(0, min(maxY, rect.midY - visible * 0.34))
         guard abs(y - contentView.bounds.origin.y) > 1 else { return }
         if animated {
