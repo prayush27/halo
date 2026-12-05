@@ -69,7 +69,9 @@ enum PrompterTuning {
     static func reading(visibleLines: Int) -> (rest: CGFloat, drift: CGFloat) {
         switch visibleLines {
         case ...1: return (0.25, 0.3)
-        case 2: return (0.8, 0.8)
+        // Two lines: the line you're on sits at the top (eyes stay right under the lens) and the next one is
+        // whole below it; the line just read is only a blurred sliver.
+        case 2: return (0.3, 0.6)
         default: return (1.3, 1.0)
         }
     }

@@ -68,6 +68,13 @@ struct CameraAnchor {
     }
 }
 
+/// Objective-C target for a display link (the controller itself isn't an NSObject).
+final class DisplayLinkTarget: NSObject {
+    private let body: @MainActor () -> Void
+    init(_ body: @escaping @MainActor () -> Void) { self.body = body }
+    @objc func fire() { MainActor.assumeIsolated { body() } }
+}
+
 /// View-facing overlay state (separate from AppModel so the overlay can animate on its own).
 @MainActor
 final class OverlayState: ObservableObject {
@@ -98,8 +105,8 @@ struct MorphSpring {
     var value: Double = 0
     var velocity: Double = 0
     var target: Double = 0
-    var response: Double = 0.55
-    var damping: Double = 0.72
+    var response: Double = 0.42
+    var damping: Double = 0.8
 
     mutating func retarget(_ t: Double, response: Double, damping: Double) {
         target = t
@@ -139,7 +146,9 @@ final class OverlayController {
     private var grow = MorphSpring()
     private var chin = MorphSpring()
     private var pulse = MorphSpring()
-    private var clock: Timer?
+    /// Display-synced clock for the morph (vsync'd to the prompter's screen, so no dropped or doubled frames).
+    private var clock: CADisplayLink?
+    private lazy var clockTarget = DisplayLinkTarget { [weak self] in self?.stepClock() }
     private var lastTick: CFTimeInterval = 0
 
     let state = OverlayState.shared
@@ -164,10 +173,12 @@ final class OverlayController {
     func show() {
         hideGeneration += 1
         let gen = hideGeneration
-        let live = AppModel.shared.isLive && !state.calibrating
+        // A live session stays a session even if it's shown for calibration (so stopping it still shows the
+        // summary); calibrating on its own never counts in.
+        let live = AppModel.shared.isLive
         sessionShown = live
         layout()
-        let countIn = live && DebugFlags.countIn
+        let countIn = live && !state.calibrating && DebugFlags.countIn
         state.countingIn = countIn
         state.textShown = !countIn
         state.expanded = true
@@ -175,7 +186,7 @@ final class OverlayController {
         chin = MorphSpring()
         panel.orderFrontRegardless()
         if let v = panel.contentView { FrameProbe.shared.attach(to: v) }
-        grow.retarget(1, response: 0.55, damping: 0.72)
+        grow.retarget(1, response: NotchMotion.openResponse, damping: NotchMotion.openDamping)
         startClock()
         guard countIn else { return }
         let first = 0.5
@@ -219,7 +230,7 @@ final class OverlayController {
         sessionShown = false
         state.countingIn = false
         state.expanded = false
-        grow.retarget(0, response: 0.42, damping: 0.86)
+        grow.retarget(0, response: NotchMotion.closeResponse, damping: NotchMotion.closeDamping)
         pulse.retarget(0, response: 0.3, damping: 1)
         startClock()
         guard let summary else {
@@ -228,11 +239,11 @@ final class OverlayController {
         }
         after(0.34, gen) { c in
             c.state.summary = summary
-            c.chin.retarget(1, response: 0.55, damping: 0.72)
+            c.chin.retarget(1, response: NotchMotion.openResponse, damping: NotchMotion.openDamping)
             c.startClock()
         }
         after(0.34 + NotchMotion.summaryHold, gen) { c in
-            c.chin.retarget(0, response: 0.42, damping: 0.86)
+            c.chin.retarget(0, response: NotchMotion.closeResponse, damping: NotchMotion.closeDamping)
             c.startClock()
         }
         after(0.34 + NotchMotion.summaryHold + 0.5, gen) { c in
@@ -242,13 +253,12 @@ final class OverlayController {
     }
 
     private func startClock() {
-        guard clock == nil else { return }
+        guard clock == nil, let view = panel.contentView else { return }
         lastTick = CACurrentMediaTime()
-        let t = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.stepClock() }
-        }
-        RunLoop.main.add(t, forMode: .common)
-        clock = t
+        let link = view.displayLink(target: clockTarget, selector: #selector(DisplayLinkTarget.fire))
+        link.preferredFrameRateRange = PrompterTuning.frameRate
+        link.add(to: .main, forMode: .common)
+        clock = link
     }
 
     private func stepClock() {
@@ -289,10 +299,12 @@ final class OverlayController {
         if let id = s.displayID, let screen = screens.first(where: { $0.displayID == id }) { return screen }
         if let notched = screens.first(where: { CameraAnchor.notchRect($0) != nil }) { return notched }
         if let builtIn = screens.first(where: { $0.isBuiltIn }) { return builtIn }
-        return screens.first ?? NSScreen.main!
+        return screens.first ?? NSScreen.main ?? panel.screen ?? NSScreen()
     }
 
     func layout() {
+        // Mid-reconfiguration (lid closing, display unplugged) there can briefly be no screen at all.
+        guard !NSScreen.screens.isEmpty else { return }
         let model = AppModel.shared
         let s = model.settings
         let screen = targetScreen()
@@ -316,7 +328,8 @@ final class OverlayController {
         let screen = targetScreen()
         draft = AppModel.shared.settings.placements[screen.uuidString] ?? Placement()
         state.calibrating = true
-        show()
+        // Already up for a live session: just re-lay it out in place; don't replay the entrance.
+        if panel.isVisible && sessionShown { layout() } else { show() }
     }
 
     func calibrationDragChanged() {

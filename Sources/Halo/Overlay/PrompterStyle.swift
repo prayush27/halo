@@ -28,10 +28,14 @@ enum NotchInk {
 /// Motion for the notch (DESIGN-v3 "Motion"). Every notch shape change uses `notch`; content lags it.
 enum NotchMotion {
     static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-    /// Response 0.55, damping 0.72: about 3% overshoot. Reduce Motion: a 0.2 s ease.
-    static var notch: Animation { reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.55, dampingFraction: 0.72) }
-    /// Quicker, still springy, for retracting (things leave faster than they arrive).
-    static var retract: Animation { reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.42, dampingFraction: 0.86) }
+    /// Every notch shape change. Reduce Motion: a 0.2 s ease.
+    static var notch: Animation { reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: openResponse, dampingFraction: openDamping) }
+    /// Critically damped for retracting: it tucks back into the hardware without a wobble.
+    static var retract: Animation { reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: closeResponse, dampingFraction: closeDamping) }
+    /// Open: quick with a hint of give (≈1.5% overshoot), the Dynamic Island's feel rather than a bounce.
+    static let openResponse = 0.42, openDamping = 0.8
+    /// Close: no overshoot, so the shape never pokes back out of the notch.
+    static let closeResponse = 0.4, closeDamping = 1.0
     /// UI spring for small chrome.
     static var ui: Animation { reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.42, dampingFraction: 0.82) }
     /// Content enters this long after its container starts moving.
@@ -42,9 +46,9 @@ enum NotchMotion {
     static let tickInterval: TimeInterval = 0.35
     static let tickCount = 3
     /// How far each tick pushes the lower edge down.
-    static let tickPulse: CGFloat = 5
+    static let tickPulse: CGFloat = 3
     /// Silence: the shape breathes this much over this period, after this much quiet.
-    static let breathScale: CGFloat = 0.015
+    static let breathScale: CGFloat = 0.01
     static let breathPeriod: TimeInterval = 3
     static let breathAfter: TimeInterval = 1.2
     /// End summary pill stays this long.
@@ -116,22 +120,24 @@ struct PrompterMetrics: Equatable {
     var floating: Bool
 
     /// Concave "shoulder" radius where the shape meets the top edge (like the hardware notch's own flare).
-    var shoulder: CGFloat { floating ? 0 : 9 }
-    /// Continuous bottom corners: generous, like the Dynamic Island.
-    var bottomRadius: CGFloat { min(30, 18 + settings.fontSize * 0.36) }
+    var shoulder: CGFloat { floating ? 0 : 8 }
+    /// Continuous bottom corners: concentric with the text inset, like the Dynamic Island.
+    var bottomRadius: CGFloat { min(26, 14 + settings.fontSize * 0.4) }
     /// Transparent margin around the shape for its shadow.
-    static let shadowPad: CGFloat = 22
+    static let shadowPad: CGFloat = 16
 
     /// The band level with the notch where status "ears" live.
     var topBand: CGFloat { notch.height > 0 ? notch.height : 26 }
     /// DESIGN-v3: line height 1.18. Luminance carries the reading line now (no highlight box needs room).
     var lineAdvance: CGFloat { (settings.fontSize * 1.18).rounded() }
-    var textHeight: CGFloat { lineAdvance * (CGFloat(max(1, settings.visibleLines)) + 0.5) }
-    var bottomInset: CGFloat { 16 }
-    var horizontalInset: CGFloat { max(20, bottomRadius * 0.9) }
+    /// The visible lines plus a sliver of the next one, so you can see what's coming without a third line.
+    var textHeight: CGFloat { (lineAdvance * (CGFloat(max(1, settings.visibleLines)) + 0.3)).rounded() }
+    var bottomInset: CGFloat { 12 }
+    var horizontalInset: CGFloat { max(18, bottomRadius * 0.85) }
 
-    var shapeWidth: CGFloat { max(settings.width, notch.width + 160) }
-    var shapeHeight: CGFloat { topBand + 4 + textHeight + bottomInset }
+    /// Wide enough for the tally and the clock either side of the camera, and no wider than asked.
+    var shapeWidth: CGFloat { max(settings.width, notch.width + 150) }
+    var shapeHeight: CGFloat { topBand + 2 + textHeight + bottomInset }
 
     /// Full panel size including shoulders and shadow margin.
     var panelSize: CGSize {

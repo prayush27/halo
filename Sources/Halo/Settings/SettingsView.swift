@@ -120,7 +120,7 @@ private struct MainPage: View {
                 }
                 GridRow {
                     FormLabel("Width")
-                    ValueSlider(value: s.width, range: 320...1100, step: 10) { "\(Int($0)) pt" }
+                    ValueSlider(value: s.width, range: 280...1100, step: 10) { "\(Int($0)) pt" }
                 }
                 GridRow(alignment: .firstTextBaseline) {
                     FormLabel("Typeface")

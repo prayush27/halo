@@ -189,7 +189,8 @@ struct PrompterSurface: View {
         ZStack(alignment: .top) {
             notch
                 .fill(Color.black.opacity(expanded ? s.backgroundOpacity : 1))
-                .shadow(color: .black.opacity(0.35 * min(1, max(0, g))), radius: 18, y: 8)
+                // Shadow only once it's out: tucked in, it should read as the hardware itself.
+                .shadow(color: .black.opacity(0.3 * min(1, max(0, g))), radius: 12, y: 5)
                 .animation(driven ? nil : NotchMotion.notch, value: expanded)
                 .frame(width: metrics.panelSize.width, height: metrics.panelSize.height - topPad, alignment: .top)
                 .onChange(of: stage.breathing && expanded, initial: true) { _, on in
@@ -243,10 +244,10 @@ struct PrompterSurface: View {
             EarsBar(content: content, metrics: metrics, hovering: hovering && !dimmed && textOn,
                     live: textOn && content.live, actions: actions)
                 .frame(height: metrics.topBand)
-                .padding(.horizontal, max(16, metrics.horizontalInset - 4))
+                .padding(.horizontal, 12)
                 .opacity(textOn ? 1 : 0)
                 .animation(textOn ? .easeOut(duration: 0.3).delay(NotchMotion.contentLag) : nil, value: textOn)
-            Spacer(minLength: 0).frame(height: 4)
+            Spacer(minLength: 0).frame(height: 2)
             ZStack {
                 Group {
                     if content.mode == .points {
@@ -334,7 +335,7 @@ struct EarsBar: View {
         HStack(spacing: 0) {
             ZStack(alignment: .leading) {
                 if hovering {
-                    HStack(spacing: 2) {
+                    HStack(spacing: 0) {
                         EarButton(symbol: "backward.fill", help: "Back a sentence", action: actions.back)
                         EarButton(symbol: content.paused ? "play.fill" : "pause.fill",
                                   help: content.paused ? "Resume" : "Pause", prominent: true, action: actions.togglePause)
@@ -351,7 +352,7 @@ struct EarsBar: View {
 
             ZStack(alignment: .trailing) {
                 if hovering {
-                    HStack(spacing: 2) {
+                    HStack(spacing: 0) {
                         EarButton(symbol: "arrow.counterclockwise", help: "Start over", action: actions.restart)
                         EarButton(symbol: "xmark", help: "Stop", action: actions.stop)
                     }
@@ -384,7 +385,7 @@ struct EarButton: View {
             Image(systemName: symbol)
                 .font(.system(size: prominent ? 11.5 : 10, weight: .semibold))
                 .foregroundStyle(Color.white.opacity(over ? 1 : (prominent ? 0.9 : 0.62)))
-                .frame(width: 24, height: 22)
+                .frame(width: 20, height: 20)
                 .background(Circle().fill(Color.white.opacity(over ? 0.12 : 0)))
                 .contentShape(Circle())
         }

@@ -49,9 +49,11 @@ struct Placement: Codable, Equatable {
 
 struct HaloSettings: Codable, Equatable {
     var followMode: FollowMode = .voice
-    var fontSize: CGFloat = 22
-    var width: CGFloat = 520
-    var visibleLines: Int = 3
+    // Compact by default (v0.3): a short, narrow column keeps your eyes within ~2–3° of the lens, which is
+    // where eye contact still reads on camera. Wider/taller is a choice, not the default.
+    var fontSize: CGFloat = 20
+    var width: CGFloat = 340
+    var visibleLines: Int = 2
     var backgroundOpacity: Double = 1.0
     var mirror = false
     /// Legacy flag, kept in sync with `fontStyle == .legible`.
@@ -75,6 +77,9 @@ struct HaloSettings: Codable, Equatable {
     var showRehearsalReport = true
     /// Play the launch animation (the ring around the camera blooming into the window) on a cold launch.
     var playOpeningAnimation = true
+    /// Which generation of prompter defaults this file was written with (1 = 520 pt / 22 pt / 3 lines).
+    var layoutVersion = HaloSettings.currentLayoutVersion
+    static let currentLayoutVersion = 2
 
     static let `default` = HaloSettings()
 }
@@ -107,6 +112,13 @@ extension HaloSettings {
         pick(.showPace, \.showPace)
         pick(.showRehearsalReport, \.showRehearsalReport)
         pick(.playOpeningAnimation, \.playOpeningAnimation)
+        // Files from before the compact prompter: if the size was never changed from the old defaults, move it
+        // to the new ones. Anything the user set by hand stays.
+        let version = (try? c.decodeIfPresent(Int.self, forKey: .layoutVersion)) ?? 1
+        if version < 2, s.width == 520, s.fontSize == 22, s.visibleLines == 3 {
+            s.width = 340; s.fontSize = 20; s.visibleLines = 2
+        }
+        s.layoutVersion = Self.currentLayoutVersion
         if s.useDyslexiaFriendlyFont, (try? c.decodeIfPresent(PrompterFontStyle.self, forKey: .fontStyle)) == nil {
             s.fontStyle = .legible
         }
