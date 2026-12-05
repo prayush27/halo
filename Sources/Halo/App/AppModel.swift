@@ -213,9 +213,13 @@ final class AppModel: ObservableObject {
         liveDocument = doc
         install(doc)
         if !isLive {
-            isLive = true; startDate = Date(); startTicker(); OverlayController.shared.show()
+            isPaused = false
+            isLive = true; startDate = Date(); pausedAt = nil; pausedTotal = 0; elapsed = 0
+            startTicker(); OverlayController.shared.show()
             if settings.followMode != .manual, !wasListening { startListening() }
         }
+        // Already listening: bias recognition to the new content's names and jargon.
+        if wasListening { speech.setVocabulary(SpeechVocabulary.candidates(from: body)) }
     }
 
     // MARK: Follow signal (read by the prompter every frame, outside SwiftUI)
