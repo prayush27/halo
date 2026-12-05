@@ -41,7 +41,7 @@ struct MainRootView: View {
                 titlebar(editing: editing).zIndex(3)
                 WindowNotch(state: HomeView.notchState(store: store, query: state.search, progress: progress,
                                                        editing: editing, dropTargeted: drop.targeted),
-                            openWidth: column + 2 * NotchMetrics.shoulder,
+                            openWidth: WindowNotch.openWidth(column: column),
                             enabled: notchEnabled(editing: editing),
                             action: { notchAction(editing: editing) })
                     .zIndex(4)

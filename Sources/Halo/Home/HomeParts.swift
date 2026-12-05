@@ -32,10 +32,15 @@ struct WindowNotch: View {
     @State private var hover = false
     @State private var pressed = false
 
-    static let textSize: CGFloat = 26
+    /// The live prompter's own size, so the preview really is what you'll see under the camera.
+    @MainActor static var textSize: CGFloat { min(30, max(16, AppModel.shared.settings.fontSize)) }
     static let band: CGFloat = NotchMetrics.collapsed.height
-    static var textInset: CGFloat { ScriptListRow.inset }
-    static let bottomInset: CGFloat = 22
+    static let textInset: CGFloat = 20
+    static let bottomInset: CGFloat = 16
+    /// Open width for a list column: the live prompter's width, never wider than the column.
+    @MainActor static func openWidth(column: CGFloat) -> CGFloat {
+        min(column, max(NotchMetrics.collapsed.width + 150, AppModel.shared.settings.width)) + 2 * NotchMetrics.shoulder
+    }
 
     var body: some View {
         let size = Self.size(for: state, openWidth: openWidth, hover: hover && enabled)
@@ -101,7 +106,7 @@ struct WindowNotch: View {
         }
     }
 
-    static func size(for state: WindowNotchState, openWidth: CGFloat, hover: Bool) -> CGSize {
+    @MainActor static func size(for state: WindowNotchState, openWidth: CGFloat, hover: Bool) -> CGSize {
         let textWidth = openWidth - 2 * NotchMetrics.shoulder - 2 * textInset
         switch state {
         case .closed, .live:
@@ -115,7 +120,8 @@ struct WindowNotch: View {
         case .message(let text):
             // A sentence: the notch opens just wide enough for it (never wider than the list).
             let natural = PrompterText.naturalWidth(text.split(separator: " ").map(String.init), size: textSize) + 2
-            let width = min(openWidth, natural + 2 * textInset + 2 * NotchMetrics.shoulder)
+            // One sentence may open wider than the prompter so it sits on one line (no orphaned last word).
+            let width = min(openWidth * 1.6, natural + 2 * textInset + 2 * NotchMetrics.shoulder)
             let w = width - 2 * NotchMetrics.shoulder - 2 * textInset
             let lines = PrompterText.wrap(text.split(separator: " ").map(String.init), size: textSize, width: w)
             return CGSize(width: width, height: band + PrompterText.height(lines: min(2, lines.count), size: textSize) + bottomInset)

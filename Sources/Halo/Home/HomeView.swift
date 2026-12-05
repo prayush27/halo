@@ -42,13 +42,13 @@ struct HomeView: View {
                 if store.docs.isEmpty {
                     let notch = WindowNotch.size(for: Self.notchState(store: store, query: "", progress: progress,
                                                                       editing: false, dropTargeted: false),
-                                                 openWidth: column + 2 * NotchMetrics.shoulder, hover: false)
+                                                 openWidth: WindowNotch.openWidth(column: column), hover: false)
                     emptyAction.padding(.top, notch.height + 16)
                 }
                 if !interactive {
                     WindowNotch(state: Self.notchState(store: store, query: state.search, progress: progress,
                                                        editing: false, dropTargeted: false),
-                                openWidth: column + 2 * NotchMetrics.shoulder, enabled: false)
+                                openWidth: WindowNotch.openWidth(column: column), enabled: false)
                 }
                 if let d = state.lastDeleted, interactive {
                     VStack {
