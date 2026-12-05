@@ -34,7 +34,7 @@ final class AppModel: ObservableObject {
     /// Observers that want every transcript update (rehearsal stats, etc.).
     var transcriptObservers: [(TranscriptUpdate) -> Void] = []
 
-    let store = Store()
+    let store: Store
     private(set) var speech: SpeechEngine = SpeechEngineFactory.make()
     private var scriptTracker: ScriptTracker?
     /// Points mode runs its (NaturalLanguage / embedding) matching on a serial background queue so it never
@@ -58,6 +58,7 @@ final class AppModel: ObservableObject {
 
     private init() {
         let s = Store()
+        store = s
         documents = s.loadDocuments()
         settings = s.loadSettings()
         selectedID = documents.first?.id
