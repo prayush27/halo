@@ -28,7 +28,7 @@ struct EditorView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            HaloColor.window
+            LightColor.void
             if let doc = model.documents.first(where: { $0.id == docID }) {
                 ManuscriptEditor(text: doc.body, mode: doc.mode,
                                  liveParagraph: liveParagraph(doc),
@@ -44,7 +44,7 @@ struct EditorView: View {
                 .id(docID)
             }
             // Text scrolling up fades out under the titlebar and the notch instead of being cut.
-            LinearGradient(colors: [HaloColor.window, HaloColor.window.opacity(0)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [LightColor.void, LightColor.void.opacity(0)], startPoint: .top, endPoint: .bottom)
                 .frame(height: 64)
                 .allowsHitTesting(false)
             VStack { Spacer(); EditorFooter(docID: docID) }
@@ -173,7 +173,7 @@ struct EditorFooter: View {
         .lineLimit(1)
         .padding(.top, 24).padding(.bottom, 14)
         .frame(maxWidth: .infinity)
-        .background(LinearGradient(colors: [HaloColor.window.opacity(0), HaloColor.window],
+        .background(LinearGradient(colors: [LightColor.void.opacity(0), LightColor.void],
                                    startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.55)).allowsHitTesting(false))
     }
 
