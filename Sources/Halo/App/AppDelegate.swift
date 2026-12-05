@@ -14,7 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         LaunchSequence.run { [weak self] in self?.showEditor() } // [Launch] opening animation, then the main window (Home)
         HaloIntegrations.register() // [Integrations] hotkeys, CLI flags (--self-test, --integration-checks, --import)
         Integrations.didLaunch()
-        HaloLaunch.didFinishLaunching()
+        LaunchSequence.afterLaunch { HaloLaunch.didFinishLaunching() } // onboarding etc. after the opening animation
         EditorRenders.runIfRequested() // [Editor] --snapshot-editor=DIR renders the editor in light/dark states
         HomeSnapshots.runIfRequested() // [Home] --snapshot-home=DIR renders Home in light/dark states
         LaunchSnapshots.runIfRequested() // [Launch] --snapshot-launch=DIR renders launch frames
