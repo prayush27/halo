@@ -186,7 +186,8 @@ struct HomeView: View {
             .frame(height: ScriptListRow.height)
         } else {
             ScriptListRow(title: d.title, firstLine: stats.excerpt, duration: stats.isEmpty ? "" : stats.runTime,
-                          selected: store.selectedID == d.id, live: store.liveID == d.id)
+                          selected: store.selectedID == d.id, live: store.liveID == d.id,
+                          practice: stats.isEmpty || store.isLive || !interactive ? nil : { select(d.id); PracticeSession.shared.start(d) })
                 .onTapGesture { select(d.id) }
                 .simultaneousGesture(TapGesture(count: 2).onEnded { edit(d) })
                 .contextMenu { menu(d) }
@@ -198,6 +199,11 @@ struct HomeView: View {
     private func menu(_ d: ScriptDocument) -> some View {
         Button(store.liveID == d.id ? "Stop" : "Go live") { goLive(d) }
             .disabled(ScriptStats(d, wpm: AppModel.shared.deskWPM).isEmpty && store.liveID != d.id)
+        Button("Practice on camera") { PracticeSession.shared.start(d) }  // [Practice]
+            .disabled(ScriptStats(d, wpm: AppModel.shared.deskWPM).isEmpty || store.isLive)
+        if PracticeLibrary.shared.latest(for: d.id) != nil {
+            Button("Watch last practice") { PracticePlaybackWindow.showLatest(for: d.id) }
+        }
         Button("Edit") { edit(d) }
         Divider()
         Button("Rename") { select(d.id); state.renaming = d.id }

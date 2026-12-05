@@ -151,6 +151,8 @@ struct ScriptListRow: View {
     var duration: String
     var selected: Bool
     var live = false
+    /// Practice on camera with this script. Offered as a quiet text action while the pointer is on the row.
+    var practice: (() -> Void)? = nil
 
     @State private var hover = false
 
@@ -180,6 +182,7 @@ struct ScriptListRow: View {
         }
         .padding(.horizontal, Self.inset)
         .frame(height: Self.height)
+        .overlay(alignment: .trailing) { if let practice, hover { practiceAction(practice) } }
         .background {
             RoundedRectangle(cornerRadius: HaloRadius.row, style: .continuous)
                 .fill(selected ? HaloColor.selected : (hover ? HaloColor.hover : Color.clear))
@@ -188,6 +191,27 @@ struct ScriptListRow: View {
         .onHover { hover = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+    }
+
+    /// "Practice", left of the duration, over the end of the first line (which fades out under it). Hover only,
+    /// so the list itself stays titles and durations.
+    private func practiceAction(_ action: @escaping () -> Void) -> some View {
+        let fill = ZStack { HaloColor.window; selected ? HaloColor.selected : HaloColor.hover }
+        return HStack(spacing: 16) {
+            Button("Practice", action: action)
+                .buttonStyle(.plain)
+                .font(HaloFont.secondary)
+                .foregroundStyle(HaloColor.ink2)
+                .padding(.leading, 28)
+                .frame(maxHeight: .infinity)
+                .background(fill.mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.45)],
+                                                     startPoint: .leading, endPoint: .trailing)))
+                .help("Practice on camera (⌥⌘↩)")
+            Text(duration).font(HaloFont.duration).hidden()
+        }
+        .padding(.trailing, Self.inset)
+        .padding(.vertical, 1)
+        .transition(.haloRise)
     }
 }
 
