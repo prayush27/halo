@@ -14,6 +14,7 @@
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSMicrophoneUsageDescription</key><string>Halo listens to your voice so the script follows along as you speak. Audio never leaves your Mac.</string>
+  <key>NSCameraUsageDescription</key><string>Halo records you on camera only when you choose Practice, so you can watch yourself back. Videos stay on your Mac.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>Halo recognizes your speech on this Mac to keep your place in the script.</string>
   <key>NSAppleEventsUsageDescription</key><string>Halo reads your Keynote presenter notes so the prompter follows your slides.</string>
   <key>NSScreenCaptureUsageDescription</key><string>Halo takes one test capture of your screen to verify the prompter is hidden from screen sharing. Nothing is saved or sent.</string>
