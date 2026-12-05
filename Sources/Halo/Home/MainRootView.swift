@@ -9,6 +9,7 @@ struct MainRootView: View {
     @ObservedObject private var nav = MainNavigation.shared
     @ObservedObject private var store = HomeStore.shared
     @ObservedObject private var hidden = HiddenCheck.shared
+    @ObservedObject private var tour = TourController.shared
 
     /// How far the list and the editor travel when they swap.
     static let slide: CGFloat = 56
@@ -48,6 +49,7 @@ struct MainRootView: View {
         .ignoresSafeArea()
         .background(VoidBackground())
         .collectTourFrames()
+        .overlay { TourLayer() } // [Tour] the first-run spotlight, over everything
         .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
         .onChange(of: nav.editorID) { _, id in HomeStore.shared.frozen = id != nil }
@@ -73,9 +75,11 @@ struct MainRootView: View {
                     EditorMoreMenu()
                 } else {
                     TitlebarButton(symbol: "gearshape", help: "Settings (⌘,)") {
+                        SettingsTip().invalidate(reason: .actionPerformed)
                         (NSApp.delegate as? AppDelegate)?.showSettings()
                     }
                     .tourAnchor(.settings)
+                    .settingsTip(hidden: tour.active)
                 }
             }
             .popover(isPresented: Binding(get: { hidden.presented != nil }, set: { if !$0 { hidden.presented = nil } }),

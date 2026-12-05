@@ -153,7 +153,6 @@ struct HomeView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.leading, max(48, min(88, (room - measure) / 2)))
-        .tourAnchor(.stage)
     }
 
     private func takes(_ id: UUID) -> [PracticeTake] {

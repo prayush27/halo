@@ -47,6 +47,7 @@ struct HomeStage: View {
             }
             .id(content.key)
             .transition(StageTransition())
+            .tourAnchor(.stage) // the typeset words, not the empty room around them
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .animation(HaloMotion.ui, value: content.key)

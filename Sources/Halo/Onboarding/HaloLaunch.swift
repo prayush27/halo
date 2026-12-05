@@ -32,7 +32,9 @@ enum HaloLaunch {
             CommandLine.arguments.first { $0.hasPrefix(flag + "=") }.flatMap { Double($0.dropFirst(flag.count + 1)) }
         }
         let isDebugRun = args.contains { $0.hasPrefix("--") }
-        if args.contains("--onboarding") || (!isDebugRun && !OnboardingWindow.isDone) { OnboardingWindow.show() }
+        if args.contains("--onboarding") { OnboardingWindow.show() }
+        // [Tour] Not straight away: the first-run tour comes first, then the mic onboarding only if it's still needed.
+        else if !isDebugRun && !OnboardingWindow.isDone { TourController.shared.deferOnboarding() }
         if args.contains("--settings") { (NSApp.delegate as? AppDelegate)?.showSettings() }
         if args.contains("--report-demo") { RehearsalReportWindow.show(.sample) }
         if args.contains("--calibrate") { OverlayController.shared.beginCalibration() }

@@ -11,10 +11,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         _ = OverlayController.shared
         setUpMenuBar()
         setUpMainMenu()
+        HaloTips.configure() // [Tour] TipKit (before the main window exists): the settings tip the second time Home opens
         LaunchSequence.run { [weak self] in self?.showEditor() } // [Launch] opening animation, then the main window (Home)
         HaloIntegrations.register() // [Integrations] hotkeys, CLI flags (--self-test, --integration-checks, --import)
         Integrations.didLaunch()
         LaunchSequence.afterLaunch { HaloLaunch.didFinishLaunching() } // onboarding etc. after the opening animation
+        TourController.shared.install() // [Tour] the first-run tour after the first launch; Help ▸ Replay tour
+        TourSnapshots.runIfRequested() // [Tour] --snapshot-tour=DIR renders the tour's steps
         EditorRenders.runIfRequested() // [Editor] --snapshot-editor=DIR renders the editor in light/dark states
         HomeSnapshots.runIfRequested() // [Home] --snapshot-home=DIR renders Home in light/dark states
         LaunchSnapshots.runIfRequested() // [Launch] --snapshot-launch=DIR renders launch frames
@@ -88,6 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func calibrate() { OverlayController.shared.beginCalibration() }
     @objc func lastReport() { RehearsalReportWindow.showLast() }
     @objc func welcome() { OnboardingWindow.show() }
+    @objc func replayTour() { TourController.shared.start() }
     @objc func setFollow(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let m = FollowMode(rawValue: raw) else { return }
         AppModel.shared.settings.followMode = m
@@ -219,6 +223,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // [Integrations] Import, slide notes and Follow slides now live in File and Prompter above
         // (IntegrationMenu.installMainMenu is no longer called; its items were title case and duplicated these).
         NSApp.windowsMenu = win
+
+        let helpItem = NSMenuItem(); main.addItem(helpItem)
+        let help = NSMenu(title: "Help")
+        _ = add(help, "Replay tour", #selector(replayTour))
+        helpItem.submenu = help
+        NSApp.helpMenu = help
         NSApp.mainMenu = main
     }
 }
