@@ -3,12 +3,12 @@ import SwiftUI
 import HaloCore
 
 /// Builds the main window: the list and the editor live in it (`MainRootView`). Dark-first, full-size
-/// content, hidden title, transparent titlebar (traffic lights only). 880×600 by default (DESIGN-v3).
+/// content, hidden title, transparent titlebar (traffic lights only). 1040×680 by default (DESIGN-v4), always dark.
 @MainActor
 enum MainWindow {
     private(set) static weak var window: NSWindow?
-    static let defaultSize = NSSize(width: 880, height: 600)
-    static let minSize = NSSize(width: 640, height: 460)
+    static let defaultSize = NSSize(width: 1040, height: 680)
+    static let minSize = NSSize(width: 780, height: 520)
 
     /// The main window. With `autosave` (the app's one main window) it is created once and reused, so the
     /// launch animation can prepare it (to know its frame) before AppDelegate shows it.
@@ -21,7 +21,9 @@ enum MainWindow {
         w.titleVisibility = .hidden
         w.titlebarAppearsTransparent = true
         w.titlebarSeparatorStyle = .none
-        w.backgroundColor = HaloColor.windowNS
+        w.backgroundColor = NSColor(hex: 0x050506)
+        // v4 is dark-first and has one look: the main window is always dark.
+        w.appearance = NSAppearance(named: .darkAqua)
         w.isReleasedWhenClosed = false
         w.minSize = minSize
         w.collectionBehavior.insert(.fullScreenPrimary)
@@ -35,7 +37,7 @@ enum MainWindow {
         w.setContentSize(defaultSize)
         w.center()
         if autosave {
-            w.setFrameAutosaveName("HaloMainWindowV3")
+            w.setFrameAutosaveName("HaloMainWindowV4")
             window = w
             NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
                 MainActor.assumeIsolated { AppModel.shared.store.flushPending() }

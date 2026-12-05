@@ -71,6 +71,11 @@ final class HomeStore: ObservableObject {
         pinned = true; docs = d; slideApp = app; micName = mic
     }
 
+    /// For snapshots: show Home as if `id` were live (nil: not live), without starting a session.
+    func overrideLiveForSnapshot(_ id: UUID?) {
+        isLive = id != nil; liveID = id
+    }
+
     private var pinned = false
 
     func refreshSlides() {

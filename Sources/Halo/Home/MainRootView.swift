@@ -2,15 +2,12 @@ import AppKit
 import SwiftUI
 import HaloCore
 
-/// The main window's root (DESIGN-v3): the list, or the editor slid in over it, under one window notch
-/// that never moves. The notch is the go-live control on both screens. The titlebar carries the traffic
-/// lights and, on the right, a gear and a plus (Home) or a "…" menu (editor). Nothing else.
+/// The main window's root (DESIGN-v4): `void`, the light the lens casts, Home or the editor slid in over it,
+/// and the lens hanging from the top edge, which never moves. The titlebar carries the traffic lights and, on
+/// the right, the settings gear (Home) or a "…" menu (editor). Always dark: v4 is one strong look.
 struct MainRootView: View {
     @ObservedObject private var nav = MainNavigation.shared
     @ObservedObject private var store = HomeStore.shared
-    @ObservedObject private var state = EditorState.shared
-    @ObservedObject private var progress = ReadingProgress.shared
-    @ObservedObject private var drop = HomeDrop.shared
     @ObservedObject private var hidden = HiddenCheck.shared
 
     /// How far the list and the editor travel when they swap.
@@ -20,10 +17,12 @@ struct MainRootView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let column = HomeView.column(for: geo.size.width)
             let editing = nav.editorID != nil
             ZStack(alignment: .top) {
-                HaloColor.window
+                // The editor keeps its own top fade (solid `void`), so the light stays on Home.
+                HomeLight()
+                    .opacity(editing ? 0 : 1)
+                    .animation(HaloMotion.ui, value: editing)
                 HomeView(active: !editing)
                     .offset(x: editing ? -Self.slide : 0)
                     .opacity(editing ? 0 : 1)
@@ -37,19 +36,20 @@ struct MainRootView: View {
                             removal: .offset(x: Self.slide).combined(with: .opacity)))
                         .zIndex(1)
                 }
+                Grain(opacity: 0.018).zIndex(1.5)
                 WindowDragStrip().frame(height: 2 * Self.titlebarMidY).zIndex(2)
                 titlebar(editing: editing).zIndex(3)
-                WindowNotch(state: HomeView.notchState(store: store, query: state.search, progress: progress,
-                                                       editing: editing, dropTargeted: drop.targeted),
-                            openWidth: WindowNotch.openWidth(column: column),
-                            enabled: notchEnabled(editing: editing),
-                            action: { notchAction(editing: editing) })
+                HomeLens(action: { lensAction(editing: editing) }, enabled: lensEnabled(editing: editing))
+                    .tourAnchor(.lens)
                     .zIndex(4)
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
         .ignoresSafeArea()
-        .background(HaloColor.window)
+        .background(VoidBackground())
+        .collectTourFrames()
+        .environment(\.colorScheme, .dark)
+        .preferredColorScheme(.dark)
         .onChange(of: nav.editorID) { _, id in HomeStore.shared.frozen = id != nil }
     }
 
@@ -65,6 +65,7 @@ struct MainRootView: View {
             }
             Spacer()
             HStack(spacing: 4) {
+                // An exception, not a badge: only when Halo may be visible to screen sharing.
                 if hidden.state == .visible || hidden.state == .unknown {
                     TitlebarButton(symbol: "eye.slash", help: hidden.footerText + ". Check again") { hidden.run() }
                 }
@@ -74,7 +75,7 @@ struct MainRootView: View {
                     TitlebarButton(symbol: "gearshape", help: "Settings (⌘,)") {
                         (NSApp.delegate as? AppDelegate)?.showSettings()
                     }
-                    TitlebarButton(symbol: "plus", help: "New script (⌘N)") { ScriptActions.newScript() }
+                    .tourAnchor(.settings)
                 }
             }
             .popover(isPresented: Binding(get: { hidden.presented != nil }, set: { if !$0 { hidden.presented = nil } }),
@@ -86,9 +87,9 @@ struct MainRootView: View {
         .animation(HaloMotion.ui, value: editing)
     }
 
-    // MARK: Notch
+    // MARK: The lens (go live / stop)
 
-    private func notchEnabled(editing: Bool) -> Bool {
+    private func lensEnabled(editing: Bool) -> Bool {
         if store.isLive { return true }
         guard let d = target(editing: editing) else { return false }
         return !ScriptStats(d, wpm: AppModel.shared.deskWPM).isEmpty
@@ -99,7 +100,7 @@ struct MainRootView: View {
         return AppModel.shared.documents.first { $0.id == id }
     }
 
-    private func notchAction(editing: Bool) {
+    private func lensAction(editing: Bool) {
         let m = AppModel.shared
         if m.isLive { m.stop(); return }
         if let d = target(editing: editing) { HomeView.goLive(d) }

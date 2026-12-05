@@ -79,14 +79,14 @@ struct RenameField: View {
     var body: some View {
         TextField("Untitled", text: $title)
             .textFieldStyle(.plain)
-            .font(HaloFont.rowTitle)
+            .font(LightType.rowTitle)
             .foregroundStyle(HaloColor.ink)
             .focused($focus)
             .onSubmit { finish(title) }
             .onExitCommand { finish(nil) }
-            .padding(.horizontal, ScriptListRow.inset)
+            .padding(.horizontal, LibraryRow.inset)
             .frame(maxHeight: .infinity)
-            .background(RoundedRectangle(cornerRadius: HaloRadius.row, style: .continuous).fill(HaloColor.selected))
+            .background(RoundedRectangle(cornerRadius: LibraryRow.radius, style: .continuous).fill(HaloColor.selected))
             .onAppear { focus = true }
             .onChange(of: focus) { _, f in if !f { finish(title) } }
     }
