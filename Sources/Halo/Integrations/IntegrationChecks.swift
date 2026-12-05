@@ -102,7 +102,8 @@ enum IntegrationChecks {
             for (name, src) in [("current", SlideScripts.currentSlideSource(app)), ("notes", SlideScripts.currentNotesSource(app)),
                                 ("deck", SlideScripts.deckNotesSource(app))] {
                 var err: NSDictionary?
-                let ok = NSAppleScript(source: src)?.compileAndReturnError(&err) ?? false
+                let timed = AppleScriptRunner.withTimeout(src, seconds: AppleScriptRunner.pollTimeout) // as run
+                let ok = NSAppleScript(source: timed)?.compileAndReturnError(&err) ?? false
                 check(ok, "\(app.name) \(name) script compiles", String(describing: err))
             }
         }

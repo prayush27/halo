@@ -44,6 +44,18 @@ do {
     check(SpokenForm.similarity(heard: "intern", script: "international") >= 0.7, "volatile prefix")
 }
 
+// Non-ASCII numerals (superscripts, fractions, Arabic-Indic digits) must not crash normalization.
+do {
+    for text in ["4.5²", "3.2¹", "½", "٣", "x² = 4.5² and ½ of ٣"] {
+        _ = SpokenForm.tokens(forText: text)
+        _ = TextNormalizer.tokenize(text)
+        let t = ScriptTracker(script: "The area is \(text) units today.")
+        t.ingest(TranscriptUpdate(text: "the area is four point five units", isFinal: true, time: 0))
+    }
+    check(SpokenForm.tokens(forText: "4.5") == ["four", "point", "five"], "decimal still spoken")
+    check(true, "non-ASCII numerals don't crash")
+}
+
 // Tracker: basic contract
 do {
     let t = ScriptTracker(script: "the quick brown fox jumps over the lazy dog")

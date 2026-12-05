@@ -39,26 +39,60 @@ enum SlideApp: String, CaseIterable, Sendable {
     var isInstalled: Bool { NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil }
 }
 
-/// Runs AppleScript serially on a private queue so polling never blocks the UI.
+/// Runs AppleScript serially on private queues so polling never blocks the UI.
 /// Compiled scripts are cached by source, so the 4 Hz slide poll only pays for execution.
+/// Cached scripts (the slide poll) and one-off scripts (whole-deck imports) run on separate queues with their
+/// own Apple Event timeouts, so a slow import never holds up the poll and a hung app can't stall either for long.
 final class AppleScriptRunner: @unchecked Sendable {
     static let shared = AppleScriptRunner()
 
+    /// Seconds an Apple Event may take before the script gives up.
+    static let pollTimeout = 3
+    static let importTimeout = 30
+
     private let queue = DispatchQueue(label: "app.halo.applescript", qos: .userInitiated)
+    private let importQueue = DispatchQueue(label: "app.halo.applescript.import", qos: .userInitiated)
+    /// Only touched on `queue`.
     private var cache: [String: NSAppleScript] = [:]
-    /// Apps we've already asked for Automation permission this launch.
+    /// Apps we've already asked for Automation permission this launch (both queues: guarded by `lock`).
     private var permissionChecked: Set<String> = []
+    private let lock = NSLock()
 
     /// Run `source` against `app`. Never launches the app: throws `.notRunning` if it's closed (unless `launch`).
     func run(_ source: String, app: SlideApp, cache useCache: Bool = true, launch: Bool = false) async throws -> NSAppleEventDescriptor {
         if !launch, !app.isRunning { throw AutomationError.notRunning(app.name) }
         if launch, !app.isInstalled { throw AutomationError.notInstalled(app.name) }
+        let timed = Self.withTimeout(source, seconds: useCache ? Self.pollTimeout : Self.importTimeout)
         return try await withCheckedThrowingContinuation { cont in
-            queue.async {
-                do { cont.resume(returning: try self.runSync(source, app: app, useCache: useCache)) }
+            (useCache ? queue : importQueue).async {
+                do { cont.resume(returning: try self.runSync(timed, app: app, useCache: useCache)) }
                 catch { cont.resume(throwing: error) }
             }
         }
+    }
+
+    /// Wraps each top-level `tell application … end tell` block (in the script body and in handlers) in
+    /// `with timeout of N seconds … end timeout`. Handlers can't sit inside a timeout block, so the whole
+    /// source isn't wrapped.
+    static func withTimeout(_ source: String, seconds: Int) -> String {
+        var out: [String] = []
+        var depth = 0
+        for line in source.components(separatedBy: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            let indent = String(line.prefix { $0 == " " || $0 == "\t" })
+            if t.hasPrefix("tell "), !t.contains(" to ") {
+                if depth == 0, t.hasPrefix("tell application") { out.append(indent + "with timeout of \(seconds) seconds") }
+                if depth > 0 || t.hasPrefix("tell application") { depth += 1 }
+                out.append(line)
+            } else if t == "end tell", depth > 0 {
+                depth -= 1
+                out.append(line)
+                if depth == 0 { out.append(indent + "end timeout") }
+            } else {
+                out.append(line)
+            }
+        }
+        return out.joined(separator: "\n")
     }
 
     private func runSync(_ source: String, app: SlideApp, useCache: Bool) throws -> NSAppleEventDescriptor {
@@ -81,12 +115,12 @@ final class AppleScriptRunner: @unchecked Sendable {
 
     /// Ask once for Automation consent (shows the system prompt the first time). Must run off the main thread.
     private func ensurePermission(_ app: SlideApp) throws {
-        guard !permissionChecked.contains(app.bundleID), app.isRunning else { return }
+        guard !lock.withLock({ permissionChecked.contains(app.bundleID) }), app.isRunning else { return }
         let target = NSAppleEventDescriptor(bundleIdentifier: app.bundleID)
         guard let desc = target.aeDesc else { return }
         let status = AEDeterminePermissionToAutomateTarget(desc, typeWildCard, typeWildCard, true)
         switch status {
-        case noErr: permissionChecked.insert(app.bundleID)
+        case noErr: lock.withLock { _ = permissionChecked.insert(app.bundleID) }
         case OSStatus(errAEEventNotPermitted): throw AutomationError.permissionDenied(app.name)
         case OSStatus(procNotFound): throw AutomationError.notRunning(app.name)
         default: break // -1744 etc.: let the real event decide.
@@ -99,6 +133,7 @@ final class AppleScriptRunner: @unchecked Sendable {
         switch code {
         case -1743: return .permissionDenied(app.name)
         case -600, -609: return .notRunning(app.name)
+        case -1712: return .script("\(app.name) isn't responding.", code: code)
         default: return .script(msg, code: code)
         }
     }

@@ -37,6 +37,9 @@ enum MainWindow {
         if autosave {
             w.setFrameAutosaveName("HaloMainWindowV3")
             window = w
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
+                MainActor.assumeIsolated { AppModel.shared.store.flushPending() }
+            }
         }
         return w
     }

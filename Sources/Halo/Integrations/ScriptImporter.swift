@@ -11,12 +11,13 @@ enum ScriptImporter {
     }
 
     enum ImportError: LocalizedError {
-        case unsupported(String), unreadable(String), empty(String)
+        case unsupported(String), unreadable(String), empty(String), tooLarge(String)
         var errorDescription: String? {
             switch self {
             case .unsupported(let ext): return "Halo can't import .\(ext) files yet."
             case .unreadable(let why): return why
             case .empty(let name): return "\(name) doesn't contain any text Halo can read."
+            case .tooLarge(let name): return "\(name) is too long for a script. Halo imports up to about 5 MB of text."
             }
         }
     }
@@ -28,24 +29,26 @@ enum ScriptImporter {
         supportedExtensions.compactMap { UTType(filenameExtension: $0) }
     }
 
-    /// Import a file. Runs document readers on the main actor (HTML import needs it); Keynote via AppleScript.
+    /// Most text a script may import (UTF-8 bytes); bigger files would stall the editor and the follower.
+    static let maxTextBytes = 5_000_000
+
+    /// Import a file. Plain text, Markdown, PDF and PowerPoint are parsed off the main actor; the attributed
+    /// document readers stay on it (HTML import needs it); Keynote via AppleScript.
     @MainActor
     static func importFile(_ url: URL) async throws -> Imported {
         let ext = url.pathExtension.lowercased()
         let title = url.deletingPathExtension().lastPathComponent
+        let name = url.lastPathComponent
+        if ["txt", "text", "md", "markdown", "html", "htm"].contains(ext),
+           let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > maxTextBytes {
+            throw ImportError.tooLarge(name)
+        }
         let raw: String
         switch ext {
-        case "txt", "text":
-            raw = try readPlainText(url)
-        case "md", "markdown":
-            raw = MarkdownStripper.strip(try readPlainText(url))
+        case "txt", "text", "md", "markdown", "pdf", "pptx":
+            raw = try await Task.detached(priority: .userInitiated) { try readOffMain(url, ext: ext) }.value
         case "rtf", "rtfd", "docx", "doc", "odt", "html", "htm":
             raw = try readAttributed(url, ext: ext)
-        case "pdf":
-            guard let pdf = PDFDocument(url: url) else { throw ImportError.unreadable("Couldn't open \(url.lastPathComponent).") }
-            raw = PDFText.unwrap((0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n\n"))
-        case "pptx":
-            raw = SlideDeck.script(fromNotes: try PPTXParser.slideTexts(fileURL: url))
         case "key":
             let items = try await AppleScriptRunner.shared.run(SlideScripts.keynoteFileNotesSource(path: url.path),
                                                                 app: .keynote, cache: false, launch: true).stringItems
@@ -53,7 +56,8 @@ enum ScriptImporter {
         default:
             throw ImportError.unsupported(ext)
         }
-        let body = PasteCleaner.clean(raw)
+        if raw.utf8.count > maxTextBytes { throw ImportError.tooLarge(name) }
+        let body = await Task.detached(priority: .userInitiated) { PasteCleaner.clean(raw) }.value
         let spoken = body.components(separatedBy: .newlines)
             .filter { let t = $0.trimmingCharacters(in: .whitespaces); return !(t.hasPrefix("[") && t.hasSuffix("]")) }
             .joined()
@@ -61,6 +65,29 @@ enum ScriptImporter {
             throw ImportError.empty(url.lastPathComponent)
         }
         return Imported(title: title, body: body)
+    }
+
+    /// The readers that don't need the main actor.
+    private static func readOffMain(_ url: URL, ext: String) throws -> String {
+        switch ext {
+        case "md", "markdown":
+            return MarkdownStripper.strip(try readPlainText(url))
+        case "pdf":
+            guard let pdf = PDFDocument(url: url) else { throw ImportError.unreadable("Couldn't open \(url.lastPathComponent).") }
+            var pages: [String] = []
+            var bytes = 0
+            for i in 0..<pdf.pageCount {
+                guard let text = pdf.page(at: i)?.string else { continue }
+                bytes += text.utf8.count
+                if bytes > maxTextBytes { throw ImportError.tooLarge(url.lastPathComponent) }
+                pages.append(text)
+            }
+            return PDFText.unwrap(pages.joined(separator: "\n\n"))
+        case "pptx":
+            return SlideDeck.script(fromNotes: try PPTXParser.slideTexts(fileURL: url))
+        default:
+            return try readPlainText(url)
+        }
     }
 
     /// Import and add as a new script (selected in the editor).

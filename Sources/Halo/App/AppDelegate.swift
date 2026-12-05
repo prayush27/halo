@@ -27,7 +27,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
-    func applicationWillTerminate(_ notification: Notification) { AppModel.shared.saveDocuments() }
+    func applicationWillTerminate(_ notification: Notification) {
+        AppModel.shared.saveDocuments()
+        AppModel.shared.store.waitForWrites()
+    }
 
     // MARK: Windows
 

@@ -674,6 +674,8 @@ struct ShortcutRecorder: View {
     var changed: () -> Void
     @State private var monitor: Any?
     @State private var hover = false
+    /// Why the last keys pressed weren't accepted.
+    @State private var problem: String?
 
     private var isRecording: Bool { recording == action }
 
@@ -695,6 +697,15 @@ struct ShortcutRecorder: View {
     }
 
     var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            button
+            if let problem, isRecording {
+                Text(problem).font(HaloFont.secondary).foregroundStyle(HaloColor.ink2)
+            }
+        }
+    }
+
+    private var button: some View {
         Button {
             isRecording ? stop() : start()
         } label: {
@@ -727,15 +738,19 @@ struct ShortcutRecorder: View {
 
     private func start() {
         recording = action
+        problem = nil
         removeMonitor()
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
             let code = Int(e.keyCode)
             if code == kVK_Escape { stop(); return nil }
             if code == kVK_Delete || code == kVK_ForwardDelete { HotkeyStore.set(nil, for: action); stop(); changed(); return nil }
-            let mods = ShortcutText.carbonModifiers(e.modifierFlags)
-            // Global shortcuts need a modifier (F-keys excepted) or they'd swallow ordinary typing.
-            guard mods != 0 || ShortcutText.fKeys.contains(code) else { NSSound.beep(); return nil }
-            HotkeyStore.set(KeyCombo(keyCode: UInt32(code), modifiers: mods), for: action)
+            let combo = KeyCombo(keyCode: UInt32(code), modifiers: ShortcutText.carbonModifiers(e.modifierFlags))
+            // Global shortcuts need ⌘ or ⌃ (F-keys excepted) or they'd swallow ordinary typing.
+            guard combo.isAllowedGlobally else { problem = "Include ⌘ or ⌃"; NSSound.beep(); return nil }
+            if let other = HotkeyStore.action(boundTo: combo, except: action) {
+                problem = "Already used for \(Self.label(other).lowercased())"; NSSound.beep(); return nil
+            }
+            HotkeyStore.set(combo, for: action)
             stop(); changed()
             return nil
         }
@@ -743,6 +758,7 @@ struct ShortcutRecorder: View {
 
     private func stop() {
         removeMonitor()
+        problem = nil
         if recording == action { recording = nil }
     }
 

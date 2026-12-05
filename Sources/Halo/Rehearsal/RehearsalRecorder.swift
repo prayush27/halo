@@ -112,8 +112,15 @@ final class RehearsalRecorder: ObservableObject {
     private var segment: [String] = []
     private var samples: [(t: TimeInterval, n: Int)] = []
     private var sessionStart: Date?
+    /// Paused time is excluded from the session clock, so duration and WPM reflect speaking time.
+    private var pausedAt: Date?
+    private var pausedTotal: TimeInterval = 0
     private var title = ""
     private var mode: PromptMode = .script
+    /// The live document this session began with. Slide sync swaps in each slide's notes (`loadLive`), and the
+    /// model then only knows the last slide, so script/points comparisons would be wrong: they're left out.
+    private var startDocumentID: UUID?
+    private var contentSwapped = false
     private var cancellables: Set<AnyCancellable> = []
     private var registered = false
 
@@ -130,16 +137,28 @@ final class RehearsalRecorder: ObservableObject {
             guard let self else { return }
             if live { self.begin(model) } else { self.finish(model) }
         }.store(in: &cancellables)
+        model.$liveDocument.sink { [weak self] doc in
+            guard let self, self.sessionStart != nil, model.isLive, let id = self.startDocumentID else { return }
+            if doc?.id != id { self.contentSwapped = true }
+        }.store(in: &cancellables)
+        model.$isPaused.removeDuplicates().sink { [weak self] paused in
+            guard let self, self.sessionStart != nil else { return }
+            if paused { self.pausedAt = self.pausedAt ?? Date() }
+            else if let p = self.pausedAt { self.pausedTotal += Date().timeIntervalSince(p); self.pausedAt = nil }
+        }.store(in: &cancellables)
     }
 
     private func begin(_ model: AppModel) {
         committed = []; segment = []; samples = []; liveWPM = nil
-        sessionStart = Date()
+        sessionStart = Date(); pausedAt = nil; pausedTotal = 0
         title = model.liveDocument?.title ?? "Session"
         mode = model.liveDocument?.mode ?? .script
+        startDocumentID = model.liveDocument?.id; contentSwapped = false
     }
 
-    private var sessionTime: TimeInterval { sessionStart.map { Date().timeIntervalSince($0) } ?? 0 }
+    private var sessionTime: TimeInterval {
+        sessionStart.map { max(0, (pausedAt ?? Date()).timeIntervalSince($0) - pausedTotal) } ?? 0
+    }
 
     func ingest(_ u: TranscriptUpdate) {
         if sessionStart == nil { sessionStart = Date() }
@@ -160,12 +179,15 @@ final class RehearsalRecorder: ObservableObject {
     }
 
     private func finish(_ model: AppModel) {
-        defer { sessionStart = nil; liveWPM = nil }
+        defer { sessionStart = nil; pausedAt = nil; pausedTotal = 0; liveWPM = nil }
         let heard = committed + segment
         let duration = max(model.elapsed, sessionTime)
         guard duration >= 5, heard.count >= 5 else { return }
+        // After a slide-sync swap only pace and fillers are meaningful (see `startDocumentID`).
+        let swapped = contentSwapped
         var report = Self.makeReport(title: title, mode: mode, duration: duration, heard: heard, samples: samples,
-                                     scriptWords: model.words, position: model.position, points: model.pointStates)
+                                     scriptWords: swapped ? [] : model.words, position: swapped ? 0 : model.position,
+                                     points: swapped ? [] : model.pointStates)
         report.take = TakeCounter.next(for: title)
         report.date = Date()
         lastReport = report

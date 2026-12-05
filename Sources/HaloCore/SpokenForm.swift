@@ -128,7 +128,9 @@ public enum SpokenForm {
     /// "25" -> ["twenty","five"], "3.5" -> ["three","point","five"], "1,000" -> ["one","thousand"],
     /// "2026" -> ["twenty","twenty","six"], "21st" -> ["twenty","first"], "1990s" -> ["nineteen","nineties"].
     static func numberWords(_ s: String) -> [String]? {
-        guard let f = s.first, f.isNumber else { return nil }
+        // ASCII digits only: Character.isNumber is also true for "²", "½" and Arabic-Indic digits.
+        let isDigit: (Character) -> Bool = { $0.isASCII && $0.isWholeNumber }
+        guard let f = s.first, isDigit(f) else { return nil }
         var body = s
         var ordinal = false
         var plural = false
@@ -136,10 +138,10 @@ public enum SpokenForm {
             body.removeLast(2); ordinal = true; break
         }
         if !ordinal, body.hasSuffix("s") { body.removeLast(); plural = true }
-        guard !body.isEmpty, body.allSatisfy({ $0.isNumber || $0 == "," || $0 == "." }) else { return nil }
+        guard !body.isEmpty, body.allSatisfy({ isDigit($0) || $0 == "," || $0 == "." }) else { return nil }
         let parts = body.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count <= 2 else { return nil }
-        let intDigits = parts[0].filter(\.isNumber)
+        let intDigits = parts[0].filter(isDigit)
         guard !intDigits.isEmpty, intDigits.count <= 15, let n = Int(intDigits) else { return nil }
         var words: [String]
         let isYearLike = parts.count == 1 && !parts[0].contains(",") && intDigits.count == 4 && n >= 1100 && n <= 2099
@@ -151,8 +153,8 @@ public enum SpokenForm {
             words = cardinal(n)
         }
         if parts.count == 2 {
-            let frac = parts[1].filter(\.isNumber)
-            if !frac.isEmpty { words += ["point"] + frac.map { ones[Int(String($0))!] } }
+            let frac = parts[1].filter(isDigit)
+            if !frac.isEmpty { words += ["point"] + frac.compactMap { $0.wholeNumberValue.map { ones[$0] } } }
         }
         if ordinal, let last = words.popLast() { words.append(ordinalize(last)) }
         if plural, let last = words.popLast() {

@@ -11,12 +11,12 @@ final class AppModel: ObservableObject {
     // MARK: Library
     @Published var documents: [ScriptDocument]
     @Published var selectedID: UUID?
-    @Published var settings: HaloSettings { didSet { if settings != oldValue { store.save(settings); onSettingsChanged?() } } }
+    @Published var settings: HaloSettings { didSet { if settings != oldValue { store.save(settings); onSettingsChanged?(); applyLiveSpeechSettings(from: oldValue) } } }
 
     // MARK: Live session
     @Published private(set) var isLive = false
     @Published private(set) var liveDocument: ScriptDocument?
-    @Published var isPaused = false
+    @Published var isPaused = false { didSet { if isPaused != oldValue { notePauseChange() } } }
     @Published private(set) var isSpeaking = false
     @Published private(set) var inputLevel: Float = 0
     /// Script mode: index of the next word to say.
@@ -34,7 +34,7 @@ final class AppModel: ObservableObject {
     /// Observers that want every transcript update (rehearsal stats, etc.).
     var transcriptObservers: [(TranscriptUpdate) -> Void] = []
 
-    let store = Store()
+    let store: Store
     private(set) var speech: SpeechEngine = SpeechEngineFactory.make()
     private var scriptTracker: ScriptTracker?
     /// Points mode runs its (NaturalLanguage / embedding) matching on a serial background queue so it never
@@ -46,6 +46,9 @@ final class AppModel: ObservableObject {
     private var lastLevelPublish: CFTimeInterval = 0
     private var lastLevelAt: CFTimeInterval = 0
     private var startDate: Date?
+    /// Pause accounting: time spent paused doesn't count toward `elapsed`.
+    private var pausedAt: Date?
+    private var pausedTotal: TimeInterval = 0
     private var lastVoiceAt: Date = .distantPast
     private var ticker: Timer?
     private var autoScrollCarry: Double = 0
@@ -58,6 +61,7 @@ final class AppModel: ObservableObject {
 
     private init() {
         let s = Store()
+        store = s
         documents = s.loadDocuments()
         settings = s.loadSettings()
         selectedID = documents.first?.id
@@ -69,7 +73,7 @@ final class AppModel: ObservableObject {
             guard let newValue, let i = documents.firstIndex(where: { $0.id == newValue.id }) else { return }
             documents[i] = newValue
             documents[i].updatedAt = Date()
-            store.save(documents)
+            store.scheduleSave(documents) // every keystroke lands here: coalesce the writes
         }
     }
 
@@ -105,7 +109,7 @@ final class AppModel: ObservableObject {
         install(doc)
         isPaused = false
         isLive = true
-        startDate = Date()
+        startDate = Date(); pausedAt = nil; pausedTotal = 0
         elapsed = 0
         startTicker()
         OverlayController.shared.show()
@@ -136,10 +140,11 @@ final class AppModel: ObservableObject {
     }
 
     func stop() {
+        store.flushPending()
         simulator?.stop(); simulator = nil
         speech.stop()
         ticker?.invalidate(); ticker = nil
-        if let startDate, !isPaused { elapsed = Date().timeIntervalSince(startDate) }
+        if startDate != nil { elapsed = activeElapsed }
         isLive = false
         isSpeaking = false
         OverlayController.shared.hide()
@@ -157,6 +162,18 @@ final class AppModel: ObservableObject {
         if let t = scriptTracker { t.reset(); commitFollow(manual: true); position = 0 }
         if pointsTracker != nil { pointsSync { $0.reset() } }
         startDate = Date(); elapsed = 0
+        pausedAt = isPaused ? startDate : nil; pausedTotal = 0
+    }
+
+    /// Time live since `startDate`, not counting pauses.
+    private var activeElapsed: TimeInterval {
+        guard let startDate else { return 0 }
+        return max(0, (pausedAt ?? Date()).timeIntervalSince(startDate) - pausedTotal)
+    }
+
+    private func notePauseChange() {
+        if isPaused { pausedAt = Date() }
+        else if let p = pausedAt { pausedTotal += Date().timeIntervalSince(p); pausedAt = nil }
     }
 
     // MARK: Manual navigation (always available, even with the mic muted)
@@ -196,9 +213,13 @@ final class AppModel: ObservableObject {
         liveDocument = doc
         install(doc)
         if !isLive {
-            isLive = true; startDate = Date(); startTicker(); OverlayController.shared.show()
+            isPaused = false
+            isLive = true; startDate = Date(); pausedAt = nil; pausedTotal = 0; elapsed = 0
+            startTicker(); OverlayController.shared.show()
             if settings.followMode != .manual, !wasListening { startListening() }
         }
+        // Already listening: bias recognition to the new content's names and jargon.
+        if wasListening { speech.setVocabulary(SpeechVocabulary.candidates(from: body)) }
     }
 
     // MARK: Follow signal (read by the prompter every frame, outside SwiftUI)
@@ -253,6 +274,17 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: Speech
+
+    /// Follow mode or language changed mid-session: start, stop or restart the mic to match (manual = no mic).
+    private func applyLiveSpeechSettings(from old: HaloSettings) {
+        guard isLive, !isPaused, simulator == nil else { return }
+        let wantsMic = settings.followMode != .manual
+        let hadMic = old.followMode != .manual
+        let localeChanged = old.localeIdentifier != settings.localeIdentifier
+        guard wantsMic != hadMic || (wantsMic && localeChanged) else { return }
+        speech.stop()
+        if wantsMic { startListening() }
+    }
 
     private func startListening() {
         speech.onTranscript = { [weak self] u in self?.handle(u) }
@@ -318,8 +350,8 @@ final class AppModel: ObservableObject {
     private func tick() {
         guard isLive else { return }
         // The timer shows whole seconds: publish only when the second changes.
-        if let startDate, !isPaused {
-            let e = Date().timeIntervalSince(startDate)
+        if startDate != nil, !isPaused {
+            let e = activeElapsed
             if Int(e) != Int(elapsed) { elapsed = e }
         }
         let speaking = Date().timeIntervalSince(lastVoiceAt) < settings.silenceHold
