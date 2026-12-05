@@ -5,8 +5,9 @@ import HaloCore
 
 // The practice playback window: you, large, as others see you (unmirrored, like Photo Booth), with the script
 // beside it lighting up word by word in step with the movie. The script is the scrubber: click a word to hear
-// yourself say it. One thin line under the movie marks the ums and the long pauses. Under it, the run's one
-// number and three sentences. Always dark, like QuickTime: it's a screening room.
+// yourself say it. One thin line under the movie marks the ums and the long pauses; under that, the playback
+// controls float as one glass cluster (DESIGN-v4: glass only on the navigation layer). Then the run's one
+// number and three sentences. Always dark, on the void: it's a screening room.
 
 @MainActor
 enum PracticePlaybackWindow {
@@ -16,6 +17,8 @@ enum PracticePlaybackWindow {
     /// The open window and its player (snapshots drive them).
     static var current: NSWindow? { window }
     static var player: PracticePlayer? { controller?.player }
+    /// Set by `--snapshot-practice`: glass draws its offscreen stand-in.
+    static var snapshot = false
 
     static func show(_ take: PracticeTake) {
         guard take.movieExists else { return }
@@ -25,7 +28,8 @@ enum PracticePlaybackWindow {
         window = w
         let c = Controller(window: w, player: player)
         controller = c
-        w.haloSetContent(PracticePlaybackView(player: player, actions: c.actions), size: size)
+        w.haloSetContent(PracticePlaybackView(player: player, actions: c.actions)
+            .environment(\.haloSnapshot, snapshot), size: size)
         NSApp.activate()
         w.makeKeyAndOrderFront(nil)
         c.analyzeIfNeeded()
@@ -46,7 +50,7 @@ enum PracticePlaybackWindow {
         w.isMovableByWindowBackground = true
         w.isReleasedWhenClosed = false
         w.appearance = NSAppearance(named: .darkAqua)
-        w.backgroundColor = HaloColor.windowNS
+        w.backgroundColor = NSColor(hex: 0x050506)
         w.haloFit(size)
         w.center()
         return w
@@ -141,9 +145,9 @@ struct PracticePlaybackView: View {
     @State private var shown = false
 
     static let video = CGSize(width: 720, height: 405)
-    static let margin: CGFloat = 36
-    static let gutter: CGFloat = 44
-    static let headerHeight: CGFloat = 46
+    static let margin: CGFloat = 40
+    static let gutter: CGFloat = 48
+    static let headerHeight: CGFloat = 40
 
     var body: some View {
         HStack(alignment: .top, spacing: Self.gutter) {
@@ -151,53 +155,55 @@ struct PracticePlaybackView: View {
                 header
                 VideoSurface(player: player.player, still: player.still) { player.toggle() }
                     .frame(width: Self.video.width, height: Self.video.height)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .padding(.top, 18)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    // The rim: one hairline of light along the top edge, like the edge of a screen.
+                    .overlay(alignment: .top) {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(LinearGradient(colors: [Color.white.opacity(0.14), .clear],
+                                                         startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.08)),
+                                          lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
+                    .lightShadow()
+                    .padding(.top, 16)
                 PracticeScrubber(player: player)
-                    .frame(width: Self.video.width, height: 22)
-                    .padding(.top, 10)
-                transport
-                    .padding(.top, 2)
+                    .frame(width: Self.video.width, height: 24)
+                    .padding(.top, 12)
+                controls
+                    .frame(width: Self.video.width)
+                    .padding(.top, 8)
+                    .lightEntrance(shown, delay: 0.12)
                 summary
-                    .padding(.top, 26)
-                    .haloArrive(shown)
+                    .padding(.top, 32)
+                    .lightEntrance(shown, delay: 0.2)
                 Spacer(minLength: 0)
             }
             .frame(width: Self.video.width)
 
-            VStack(alignment: .leading, spacing: 0) {
-                PracticeScript(player: player)
-                    .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.03),
-                                                 .init(color: .black, location: 0.88), .init(color: .clear, location: 1)],
-                                         startPoint: .top, endPoint: .bottom))
-                    .haloArrive(shown)
-                HStack(spacing: 2) {
-                    Spacer(minLength: 0)
-                    Button("Show in Finder", action: actions.showInFinder).buttonStyle(PracticeTextButton())
-                    Button("Delete", action: actions.delete).buttonStyle(PracticeTextButton(tint: HaloColor.tally))
-                    Button("Practice again", action: actions.again).buttonStyle(PracticeTextButton(strong: true))
-                }
-                .padding(.trailing, -8)
-                .padding(.top, 12)
-            }
-            // The script's first line sits level with the top of the movie.
-            .padding(.top, Self.headerHeight + 18 - 4)
+            PracticeScript(player: player)
+                .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.03),
+                                             .init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
+                                     startPoint: .top, endPoint: .bottom))
+                .lightEntrance(shown, delay: 0.14)
+                // The script's first line sits level with the top of the movie.
+                .padding(.top, Self.headerHeight + 16 - 14)
         }
         .padding(.horizontal, Self.margin)
-        .padding(.top, 34)
-        .padding(.bottom, 18)
+        .padding(.top, 40)
+        .padding(.bottom, 24)
         .frame(width: PracticePlaybackWindow.size.width, height: PracticePlaybackWindow.size.height, alignment: .topLeading)
-        .background(HaloColor.window)
+        .background(VoidBackground())
+        .environment(\.colorScheme, .dark)
         .ignoresSafeArea()
         .onAppear { shown = true }
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(player.take.title.isEmpty ? "Untitled" : player.take.title)
-                .font(HaloFont.title).tracking(HaloFont.titleTracking)
-                .foregroundStyle(HaloColor.ink).lineLimit(1)
-            Text(caption).font(HaloFont.secondary).monospacedDigit().foregroundStyle(HaloColor.ink2).lineLimit(1)
+                .font(LightType.rowTitle)
+                .foregroundStyle(LightColor.ink).lineLimit(1)
+            Text(caption).font(LightType.secondary).monospacedDigit().foregroundStyle(LightColor.ink2).lineLimit(1)
         }
         .frame(height: Self.headerHeight, alignment: .topLeading)
     }
@@ -212,26 +218,50 @@ struct PracticePlaybackView: View {
         return "\(day) · \(HaloFormat.runTime(player.duration))"
     }
 
-    /// Play/pause glyph and the two times, under the line.
-    private var transport: some View {
-        HStack(spacing: 10) {
-            Button { player.toggle() } label: {
-                Image(systemName: player.playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 12, weight: .medium))
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
-                    .contentTransition(.symbolEffect(.replace))
+    /// The playback controls, one floating glass cluster centred under the movie: play/pause, the time,
+    /// Practice again, and "…" (Show in Finder, Delete).
+    private var controls: some View {
+        GlassEffectContainer(spacing: 12) {
+            HStack(spacing: 8) {
+                Button { player.toggle() } label: {
+                    Image(systemName: player.playing ? "pause.fill" : "play.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(width: 20, height: 20)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .lightGlassButton(circle: true)
+                .help(player.playing ? "Pause (Space)" : "Play (Space)")
+                .accessibilityLabel(player.playing ? "Pause" : "Play")
+                HStack(spacing: 6) {
+                    Text(HaloFormat.timecode(player.time)).foregroundStyle(LightColor.ink)
+                    Text("/").foregroundStyle(LightColor.ink3)
+                    Text(HaloFormat.runTime(player.duration)).foregroundStyle(LightColor.ink2)
+                }
+                .font(HaloType.numeric(12))
+                .padding(.horizontal, 16)
+                .frame(height: 36)
+                .lightGlass(in: Capsule())
+                .accessibilityElement(children: .combine)
+                Button("Practice again", action: actions.again)
+                    .lightGlassButton()
+                Menu {
+                    Button("Show in Finder", action: actions.showInFinder)
+                    Divider()
+                    Button("Delete", role: .destructive, action: actions.delete)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(width: 20, height: 20)
+                }
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+                .lightGlassButton(circle: true)
+                .fixedSize()
+                .help("More")
+                .accessibilityLabel("More")
             }
-            .buttonStyle(PracticeGlyphButton())
-            .help(player.playing ? "Pause (Space)" : "Play (Space)")
-            .accessibilityLabel(player.playing ? "Pause" : "Play")
-            .padding(.leading, -5)
-            Text(HaloFormat.timecode(player.time))
-                .font(HaloType.numeric(12)).foregroundStyle(HaloColor.ink2)
-            Spacer()
-            Text(HaloFormat.runTime(player.duration))
-                .font(HaloType.numeric(12)).foregroundStyle(HaloColor.ink3)
         }
+        .controlSize(.large)
     }
 
     /// The run's one number and its sentences, side by side.
@@ -239,9 +269,9 @@ struct PracticePlaybackView: View {
         let h = player.hero
         return HStack(alignment: .top, spacing: 28) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(h.value).font(HaloFont.hero(64)).tracking(-1.2).foregroundStyle(HaloColor.ink)
+                Text(h.value).font(LightType.hero).tracking(-1.5).foregroundStyle(LightColor.ink)
                     .contentTransition(.numericText())
-                Text(h.unit).font(HaloFont.rowTitle).foregroundStyle(HaloColor.ink2)
+                Text(h.unit).font(LightType.rowTitle).foregroundStyle(LightColor.ink2)
             }
             .lineLimit(1)
             .padding(.top, -12)
@@ -249,7 +279,7 @@ struct PracticePlaybackView: View {
             .fixedSize()
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(player.sentences.enumerated()), id: \.element) { i, s in
-                    Text(s).font(HaloFont.body).foregroundStyle(i == 0 ? HaloColor.ink : HaloColor.ink2)
+                    Text(s).font(LightType.body).foregroundStyle(i == 0 ? LightColor.ink : LightColor.ink2)
                         .lineLimit(1).minimumScaleFactor(0.9)
                         .transition(.haloRise)
                 }
