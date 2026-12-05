@@ -114,6 +114,9 @@ struct PrompterView: View {
     }
 
     private var content: PrompterContent {
+        if let g = overlay.greeting, !model.isLive {
+            return PrompterContent(mode: .script, body: g, words: TextNormalizer.tokenize(g), position: 0)
+        }
         guard model.isLive, let doc = model.liveDocument else {
             // Retracting after a session: keep showing what was on screen, not the sample.
             if !overlay.calibrating, let last = Self.lastLive { return last }

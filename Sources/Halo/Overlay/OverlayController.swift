@@ -97,6 +97,9 @@ final class OverlayState: ObservableObject {
     @Published var pulse: CGFloat = 0
     /// End summary ("3:42 · 138 wpm") shown in a short chin under the notch after the shape retracts.
     @Published var summary: String?
+    /// A short line shown in the prompter without a live session (the first-run tour's "Hello."). Set it, then
+    /// `show()`; `hide()` and clear it once the panel is gone.
+    @Published var greeting: String?
 }
 
 /// A damped spring stepped by hand, so every frame of a notch morph is real view state (what you see on screen

@@ -58,6 +58,11 @@ final class AppModel: ObservableObject {
         let a = CommandLine.arguments
         return a.contains("--demo") && !a.contains("--demo-steady")
     }()
+    /// The first-run tour's go-live: the next `start` uses the simulated speaker instead of the microphone
+    /// (it begins reading once the count-in is over). Consumed by that start.
+    var simulateNextStart = false
+    /// The tour's simulated run follows the voice whatever the saved follow mode is.
+    private var tourSimulating = false
 
     private init() {
         let s = Store()
@@ -104,7 +109,11 @@ final class AppModel: ObservableObject {
         if Self.simulatedDemo, CommandLine.arguments.contains("--demo-long"), doc.mode == .script {
             doc = ScriptDocument(title: doc.title, body: Array(repeating: doc.body, count: 40).joined(separator: "\n\n"), mode: .script)
         }
+        let simulate = Self.simulatedDemo || simulateNextStart
+        let tourRun = simulateNextStart
+        simulateNextStart = false
         if isLive { stop() }
+        tourSimulating = tourRun
         liveDocument = doc
         install(doc)
         isPaused = false
@@ -113,7 +122,20 @@ final class AppModel: ObservableObject {
         elapsed = 0
         startTicker()
         OverlayController.shared.show()
-        if Self.simulatedDemo, doc.mode == .script { startSimulator(); return }
+        if simulate, doc.mode == .script {
+            // The tour shows the real count-in; the simulated speaker starts reading as the text arrives.
+            // (The speaker takes ~0.6 s to say its first word, so it starts that much before the text arrives.)
+            let delay = tourRun && DebugFlags.countIn ? 0.5 + Double(NotchMotion.tickCount - 1) * NotchMotion.tickInterval + 0.3 - 0.6 : 0
+            if delay == 0 { startSimulator(); return }
+            let id = doc.id
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.isLive, self.liveDocument?.id == id, self.simulator == nil else { return }
+                    self.startSimulator()
+                }
+            }
+            return
+        }
         if settings.followMode != .manual { startListening() }
     }
 
@@ -142,6 +164,7 @@ final class AppModel: ObservableObject {
     func stop() {
         store.flushPending()
         simulator?.stop(); simulator = nil
+        tourSimulating = false
         speech.stop()
         ticker?.invalidate(); ticker = nil
         if startDate != nil { elapsed = activeElapsed }
@@ -319,7 +342,7 @@ final class AppModel: ObservableObject {
         // Engines without a level meter: a transcript is the only evidence of voice.
         if CACurrentMediaTime() - lastLevelAt > 1 { LiveFollowSignal.shared.heardVoice() }
         transcriptObservers.forEach { $0(update) }
-        guard settings.followMode == .voice else { return }
+        guard settings.followMode == .voice || tourSimulating else { return }
         if let t = scriptTracker {
             let p = FrameProbe.shared.measure("tracker.ingest") { t.ingest(update) }
             if p != position { commitFollow(manual: false); position = p }
