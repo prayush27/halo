@@ -153,12 +153,17 @@ struct StageLight: View {
         GeometryReader { geo in
             let center = CGPoint(x: geo.size.width * origin.x + parallax.x * 8, y: geo.size.height * origin.y)
             ZStack {
-                // The cone: a wide soft ellipse falling from the lens.
-                Ellipse()
-                    .fill(RadialGradient(colors: [tint.opacity(peak), tint.opacity(peak * 0.45), tint.opacity(0)],
+                // The cone: a soft pool falling from the lens, wider than it is deep. A rectangle big enough
+                // to hold the whole gradient, so the light has no edge, only falloff.
+                Rectangle()
+                    .fill(RadialGradient(stops: [.init(color: tint.opacity(peak), location: 0),
+                                                 .init(color: tint.opacity(peak * 0.62), location: 0.28),
+                                                 .init(color: tint.opacity(peak * 0.24), location: 0.6),
+                                                 .init(color: tint.opacity(0), location: 1)],
                                          center: .top, startRadius: 0, endRadius: radius * breath))
-                    .frame(width: radius * 1.9 * breath, height: radius * 1.25 * breath)
-                    .position(x: center.x, y: center.y + radius * 0.62 * breath)
+                    .frame(width: radius * 2 * breath, height: radius * breath)
+                    .scaleEffect(x: 1.3, y: 1, anchor: .top)
+                    .position(x: center.x, y: center.y + radius * breath / 2)
                 // A tighter hot spot right under the lens.
                 Circle()
                     .fill(RadialGradient(colors: [tint.opacity(peak * 1.4), tint.opacity(0)],
