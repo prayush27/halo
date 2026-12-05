@@ -52,7 +52,7 @@ struct HomeView: View {
                 .padding(.top, Self.top)
                 if let d = clusterDoc {
                     HomeCluster(doc: d, live: store.isLive,
-                                onGoLive: { Self.goLive(store.isLive ? (AppModel.shared.liveDocument ?? d) : d) },
+                                onGoLive: { AppModel.shared.isLive ? AppModel.shared.stop() : Self.goLive(d) },
                                 onPractice: { PracticeSession.shared.start(d) },
                                 onEdit: { edit(d) })
                         .allowsHitTesting(interactive)
@@ -147,7 +147,7 @@ struct HomeView: View {
                 HomeStage(content: c, lens: Self.lens(in: CGSize(width: width, height: 0)), width: measure,
                           onEdit: { id in if let d = store.docs.first(where: { $0.id == id }) { edit(d) } })
                     .frame(width: measure, alignment: .topLeading)
-                    .padding(.top, 72)
+                    .padding(.top, 52)
                     .allowsHitTesting(interactive)
             }
         }
