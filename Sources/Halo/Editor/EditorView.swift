@@ -200,7 +200,7 @@ struct EditorBar: View {
             HStack(spacing: 8) {
                 status(doc)
                 Button { if let doc { PracticeSession.shared.start(doc) } } label: {
-                    Label("Practice", systemImage: "camera")
+                    Label("Practice", systemImage: "video")
                         .labelStyle(.titleAndIcon)
                 }
                 .lightGlassButton()
