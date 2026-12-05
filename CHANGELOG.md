@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- A smaller prompter: 340 pt wide with two lines at 20 pt, and the line you're reading sits right under the camera, so your eyes stay close to the lens. If you never changed the size, you get the new one; a size you set yourself stays.
+- Smoother notch: a quicker open with less bounce, a close that tucks straight in, and motion timed to your display's refresh.
+- Practice on camera: film a run and watch it back beside your script. Click a word to jump there; filler words, long pauses and moments you looked away are marked on one thin line.
+- The Home preview is now the prompter's real size.
+- Fixes: a crash on scripts with superscripts or other non-ASCII digits (4.5²); a damaged library file no longer wipes your scripts; changing follow mode or language while live takes effect; paused time no longer counts toward your time and pace; shortcuts must include ⌘ or ⌃ and can't clash; typing in the editor no longer rewrites the library on every key; big imports don't freeze the app; a hung Keynote or PowerPoint can't stall Halo.
+
 ## 0.2.0
 
 A new look, built around the one real object Halo has: the black shape under your camera.

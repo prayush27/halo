@@ -58,6 +58,7 @@ All of them can be changed in Settings.
 - **Hidden from most screen shares**, with a built-in self-test (*Prompter → Check if Halo is hidden*) instead of a promise. See [the caveat](#will-people-on-my-call-really-not-see-it).
 - **Follows your slides.** While a Keynote or PowerPoint slideshow is playing, the prompter jumps to that slide's presenter notes.
 - **Rehearsal report.** Your pace as one number, a pace strip over the run, and three plain sentences about what to fix: running long, speeding up, filler words, skipped parts.
+- **Practice on camera.** Film a run (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>↩</kbd>) and watch it back next to your script: click any word to jump there, with filler words and pauses marked on the timeline. Videos stay in `~/Movies/Halo`.
 - **Fits your setup.** Notch, external display or external webcam: pick a display and drag the prompter to sit right under your camera.
 
 <p align="center">
