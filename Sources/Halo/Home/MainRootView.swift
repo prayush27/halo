@@ -49,7 +49,7 @@ struct MainRootView: View {
         .ignoresSafeArea()
         .background(VoidBackground())
         .collectTourFrames()
-        .overlay { TourLayer() } // [Tour] the first-run spotlight, over everything
+        .tourLayer() // [Tour] the first-run spotlight, over everything
         .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
         .onChange(of: nav.editorID) { _, id in HomeStore.shared.frozen = id != nil }

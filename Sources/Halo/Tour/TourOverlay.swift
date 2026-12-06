@@ -69,23 +69,34 @@ enum TourGeometry {
         }
         let keepOut = h.insetBy(dx: -4, dy: -4)
         let soft = avoid.map { $0.insetBy(dx: -gap, dy: -gap) }
-        // First: clear of everything. Beside a tall target, slide down its side to find room.
+        func covered(_ r: CGRect) -> CGFloat {
+            soft.reduce(0) { a, s in let i = r.intersection(s); return a + (i.isNull ? 0 : i.width * i.height) }
+        }
+        // Every place beside the hole (sliding down the side of a tall target), in order of preference. The
+        // first one clear of everything wins; failing that, the one that covers the least.
+        var best: (p: CGPoint, cost: CGFloat)?
         for s in order {
             var p = place(s)
             let slides = (s == .right || s == .left) && h.height > c.height * 2
             while true {
                 let r = CGRect(origin: p, size: c)
-                if !r.intersects(keepOut), !soft.contains(where: { $0.intersects(r) }) { return p }
+                if !r.intersects(keepOut) {
+                    let cost = covered(r)
+                    if cost == 0 { return p }
+                    if best == nil || cost < best!.cost - 1 { best = (p, cost) }
+                }
                 guard slides, r.maxY + 8 <= min(h.maxY, bounds.maxY) else { break }
                 p.y += 8
             }
         }
-        // Then: clear of the hole at least.
-        for s in order {
-            let p = place(s)
-            if !CGRect(origin: p, size: c).intersects(keepOut) { return p }
-        }
-        return place(order[0])
+        return best?.p ?? place(order[0])
+    }
+
+    /// The caption's width: 300, narrower (down to 240) when that lets it sit on the target's preferred side.
+    static func captionWidth(_ stop: TourStop, hole h: CGRect, in w: CGSize) -> CGFloat {
+        guard stop == .lens || stop == .library else { return captionWidth }
+        let room = w.width - margin - (h.maxX + gap)
+        return room >= 240 ? min(captionWidth, room) : captionWidth
     }
 }
 
@@ -112,26 +123,66 @@ struct SpotlightShape: Shape {
     }
 }
 
+extension View {
+    /// The tour, over everything in the window. It reads the `.tourAnchor` frames straight from the view tree
+    /// (always the current layout, through resizes) rather than from `TourAnchors.shared`, which can lag a layout.
+    func tourLayer() -> some View {
+        backgroundPreferenceValue(TourObstacleKey.self) { obs in
+            // What to keep the caption off, resolved to window coordinates.
+            GeometryReader { geo in
+                let rects = obs.map { geo[$0] }
+                Color.clear
+                    .onAppear { TourObstacles.shared.rects = rects }
+                    .onChange(of: rects) { _, r in TourObstacles.shared.rects = r }
+            }
+        }
+        .overlayPreferenceValue(TourAnchorKey.self) { prefs in
+            GeometryReader { geo in
+                TourLayer(frames: prefs.mapValues { geo[$0] }, size: geo.size)
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    /// Something the tour's caption should keep off when it can (the stage's title and opening lines).
+    func tourObstacle() -> some View {
+        anchorPreference(key: TourObstacleKey.self, value: .bounds) { [$0] }
+    }
+}
+
+/// The obstacles' frames in window coordinates (published by `tourLayer()` for the caption's placement).
+@MainActor
+final class TourObstacles: ObservableObject {
+    static let shared = TourObstacles()
+    @Published var rects: [CGRect] = []
+}
+
+struct TourObstacleKey: PreferenceKey {
+    static let defaultValue: [Anchor<CGRect>] = []
+    static func reduce(value: inout [Anchor<CGRect>], nextValue: () -> [Anchor<CGRect>]) { value += nextValue() }
+}
+
 /// The whole tour layer. Over Home only, and only while the tour runs.
 struct TourLayer: View {
+    var frames: [TourStop: CGRect]
+    var size: CGSize
     @ObservedObject private var tour = TourController.shared
-    @ObservedObject private var anchors = TourAnchors.shared
-    @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
-        GeometryReader { geo in
+        ZStack {
             if tour.active {
-                TourSpotlight(tour: tour, frames: anchors.tourFrames, size: geo.size)
+                TourSpotlight(tour: tour, frames: frames, size: size)
                     .transition(.opacity)
             }
         }
-        .ignoresSafeArea()
+        .frame(width: size.width, height: size.height)
         .animation(.easeOut(duration: 0.3), value: tour.active)
     }
 }
 
 private struct TourSpotlight: View {
     @ObservedObject var tour: TourController
+    @ObservedObject private var obstacleRects = TourObstacles.shared
     var frames: [TourStop: CGRect]
     var size: CGSize
 
@@ -216,10 +267,12 @@ private struct TourSpotlight: View {
     // MARK: Caption
 
     private func caption(_ h: (rect: CGRect, radius: CGFloat)) -> some View {
-        let origin = TourGeometry.caption(stop, hole: h.rect, size: captionSize, in: size, avoid: obstacles)
+        let width = TourGeometry.captionWidth(stop, hole: h.rect, in: size)
+        let origin = TourGeometry.caption(stop, hole: h.rect, size: CGSize(width: width, height: captionSize.height),
+                                          in: size, avoid: obstacles)
         return TourCaption(index: tour.index ?? 0, demoRunning: tour.demoRunning,
                            onNext: { tour.next() }, onSkip: { tour.skip() })
-            .frame(width: TourGeometry.captionWidth)
+            .frame(width: width)
             .fixedSize(horizontal: false, vertical: true)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { captionSize = $0 }
             .lightEntrance(shown || tour.snapshot, delay: 0.18, rise: 6)
@@ -230,7 +283,10 @@ private struct TourSpotlight: View {
     /// What the caption should keep off when it can: the stage's words, the cluster, the lens.
     private var obstacles: [CGRect] {
         var out: [CGRect] = []
-        if stop != .stage, let r = frames[.stage] { out.append(r) }
+        // The stage's title and opening lines (their own frames when Home reports them, else the whole stage).
+        if stop != .stage {
+            if obstacleRects.rects.isEmpty { if let r = frames[.stage] { out.append(r) } } else { out += obstacleRects.rects }
+        }
         if stop != .lens, let r = frames[.lens] { out.append(r) }
         let cluster = [TourStop.goLive, .practice, .edit].compactMap { frames[$0] }
         if !cluster.contains(where: { _ in stop == .goLive || stop == .practice }), let first = cluster.first {

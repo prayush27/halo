@@ -83,6 +83,7 @@ private struct ScriptStage: View {
                 .foregroundStyle(doc.title.isEmpty ? LightColor.ink3 : LightColor.ink)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
+                .tourObstacle() // [Tour] the tour's caption keeps off the title
             Text(Self.meta(stats, practised: practised))
                 .font(LightType.secondary)
                 .monospacedDigit()
@@ -96,6 +97,7 @@ private struct ScriptStage: View {
                 }
             }
             .padding(.top, 40)
+            .tourObstacle() // [Tour] …and the opening lines
         }
     }
 
