@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 /// `--snapshot-secondary=DIR`: renders onboarding scenes, Settings sections, rehearsal reports and the
-/// invisibility result to PNGs (real windows, drawn with `cacheDisplay`, light and dark), then quits.
+/// invisibility result to PNGs (real windows, drawn with `cacheDisplay`), then quits. Onboarding, Settings and
+/// the report are always dark (DESIGN-v4), so they render once; the invisibility result renders light and dark.
 @MainActor
 enum SecondarySnapshots {
     private struct Job {
@@ -56,7 +57,7 @@ enum SecondarySnapshots {
                 return w
             })
         }
-        for dark in [false, true] {
+        for dark in [true] {
             step("0-closed", dark: dark) { $0.phase = .closed }
             step("1-say", dark: dark) { $0.ear = .asking }
             step("2-warming", dark: dark) { $0.ear = .warming; $0.slowStart = true }
@@ -92,11 +93,13 @@ enum SecondarySnapshots {
                     if let saved { AppModel.shared.settings.followMode = saved }
                 }))
             }
+            if dark {
             settings("main", page: .main, follow: .voice)
             settings("steady", page: .main, follow: .autoScroll)
             settings("more", page: .more)
+            }
             for (name, r) in [("report-script", RehearsalReport.sample), ("report-points", RehearsalReport.sampleClean),
-                              ("report-short", RehearsalReport.sampleShort)] {
+                              ("report-short", RehearsalReport.sampleShort)] where dark {
                 j.append(Job(name: "\(name)-\(tag)") {
                     let w = RehearsalReportWindow.makeWindow()
                     w.appearance = appearance(dark)
@@ -104,12 +107,12 @@ enum SecondarySnapshots {
                     return w
                 })
             }
-            j.append(Job(name: "report-empty-\(tag)") {
+            if dark { j.append(Job(name: "report-empty-\(tag)") {
                 let w = RehearsalReportWindow.makeWindow()
                 w.appearance = appearance(dark)
                 w.haloSetContent(NoTapeView {}, size: RehearsalReportWindow.size)
                 return w
-            })
+            }) }
             let verdicts: [(String, InvisibilityResult.Verdict, Bool, Double, Double)] = [
                 ("hidden", .hidden, true, 0, 0.98), ("visible", .visible, false, 0.96, 0.97),
                 ("visible-on", .visible, true, 0.91, 0.97), ("inconclusive", .inconclusive, true, 0, 0),

@@ -2,13 +2,14 @@ import AppKit
 import SwiftUI
 import HaloCore
 
-// Rehearsal report (DESIGN-v3 "Rehearsal report"). One number, one pace strip, three plain sentences.
-// Worked out on this Mac and never saved.
+// Rehearsal report (DESIGN-v4 "Light"). One number, one strip of light, three plain sentences, on the void.
+// The number rolls in; the strip is drawn as light (brightest where you were on pace); the sentences arrive
+// blur-to-sharp, one after another. No tiles. Worked out on this Mac and never saved.
 
 @MainActor
 enum RehearsalReportWindow {
     private static var window: NSWindow?
-    static let size = CGSize(width: 560, height: 420)
+    static let size = CGSize(width: 560, height: 440)
 
     static func show(_ report: RehearsalReport) {
         present(AnyView(RehearsalReportView(report: report) { window?.close() }))
@@ -35,7 +36,8 @@ enum RehearsalReportWindow {
         w.title = "Rehearsal"
         w.isMovableByWindowBackground = true
         w.isReleasedWhenClosed = false
-        w.backgroundColor = HaloColor.windowNS
+        w.backgroundColor = NSColor(hex: 0x050506)
+        w.appearance = NSAppearance(named: .darkAqua)
         w.haloFit(size)
         w.center()
         return w
@@ -45,22 +47,29 @@ enum RehearsalReportWindow {
 /// Nothing recorded yet. (Kept under its v1 name.)
 struct NoTapeView: View {
     var close: () -> Void
+    @State private var shown = false
+
     var body: some View {
         VStack(spacing: 0) {
             Spacer()
-            Text("Nothing recorded yet.").font(HaloFont.rowTitle).foregroundStyle(HaloColor.ink)
-            Text("Go live once and the report shows up here.")
-                .font(HaloFont.body).foregroundStyle(HaloColor.ink2).padding(.top, 4)
+            VStack(spacing: 4) {
+                Text("Nothing recorded yet.").font(LightType.rowTitle).foregroundStyle(LightColor.ink)
+                Text("Go live once and the report shows up here.")
+                    .font(LightType.body).foregroundStyle(LightColor.ink2)
+            }
+            .lightEntrance(shown)
             Spacer()
             HStack {
                 Spacer()
                 Button("Done", action: close).buttonStyle(.haloQuiet).keyboardShortcut(.defaultAction)
             }
         }
-        .padding(.horizontal, 40).padding(.bottom, 20)
+        .padding(.horizontal, 48).padding(.bottom, 24)
         .frame(width: RehearsalReportWindow.size.width, height: RehearsalReportWindow.size.height)
-        .background(HaloColor.window)
+        .background(VoidBackground())
+        .environment(\.colorScheme, .dark)
         .ignoresSafeArea()
+        .onAppear { shown = true }
     }
 }
 
@@ -74,30 +83,28 @@ struct RehearsalReportView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Spacer().frame(height: 52)
+            Spacer().frame(height: 56)
             Text(report.title.isEmpty ? "Untitled" : report.title)
-                .font(HaloFont.rowTitle).foregroundStyle(HaloColor.ink).lineLimit(1)
-            Text(caption).font(HaloFont.body).monospacedDigit().foregroundStyle(HaloColor.ink2)
-                .lineLimit(1).padding(.top, 2)
+                .font(LightType.rowTitle).foregroundStyle(LightColor.ink).lineLimit(1)
+            Text(caption).font(LightType.secondary).monospacedDigit().foregroundStyle(LightColor.ink2)
+                .lineLimit(1).padding(.top, 4)
 
-            heroNumber.padding(.top, 6)
+            heroNumber.padding(.top, 8)
 
             if !ReportNotes.isShort(report) {
                 PaceStrip(report: report, shown: shown)
-                    .frame(height: 56)
-                    .padding(.top, 12)
+                    .frame(height: 64)
+                    .padding(.top, 16)
             }
 
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(sentences.enumerated()), id: \.offset) { i, s in
-                    Text(s).font(Font(NSFont.systemFont(ofSize: 15))).foregroundStyle(HaloColor.ink)
-                        .lineLimit(1).minimumScaleFactor(0.85)
-                        .opacity(shown ? 1 : 0)
-                        .offset(y: shown ? 0 : HaloMotion.contentRise)
-                        .animation(HaloMotion.ui.delay(HaloMotion.reduceMotion ? 0 : 0.18 + Double(i) * 0.06), value: shown)
+                    Text(s).font(Self.sentenceFont).foregroundStyle(LightColor.ink)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .lightEntrance(shown, delay: 0.32 + Double(i) * 0.09, rise: 6)
                 }
             }
-            .padding(.top, 26)
+            .padding(.top, 32)
 
             Spacer(minLength: 0)
             HStack {
@@ -106,12 +113,16 @@ struct RehearsalReportView: View {
                     .padding(.trailing, -8)
             }
         }
-        .padding(.horizontal, 40).padding(.bottom, 18)
+        .padding(.horizontal, 48).padding(.bottom, 20)
         .frame(width: RehearsalReportWindow.size.width, height: RehearsalReportWindow.size.height)
-        .background(HaloColor.window)
+        .background(VoidBackground())
+        .environment(\.colorScheme, .dark)
         .ignoresSafeArea()
-        .onAppear { shown = true }
+        .onAppear { withAnimation(HaloMotion.ui.delay(HaloMotion.reduceMotion ? 0 : 0.08)) { shown = true } }
     }
+
+    /// The three sentences: 17 pt, the writing size (between the 13 pt UI and the 24 pt stage text).
+    static let sentenceFont = Font.system(size: 17, weight: .regular)
 
     /// "Saturday 14:02 · 3:42 · 3rd run"
     private var caption: String {
@@ -134,29 +145,45 @@ struct RehearsalReportView: View {
         return f.string(from: NSNumber(value: n)) ?? "\(n)"
     }
 
+    /// The number rolls up from zeros to its value (numeric-text transition), the unit beside it in ink2.
     private var heroNumber: some View {
         let h = hero
-        return HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(h.value).font(HaloFont.hero(96)).tracking(-2).foregroundStyle(HaloColor.ink)
-                .contentTransition(.numericText())
-            .padding(.leading, -3)
-            Text(h.unit).font(HaloFont.rowTitle).foregroundStyle(HaloColor.ink2)
+        let value = shown ? h.value : String(repeating: "0", count: h.value.count)
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(value).font(LightType.hero).tracking(-1.5).foregroundStyle(LightColor.ink)
+                .contentTransition(.numericText(countsDown: false))
+                .padding(.leading, -3)
+            Text(h.unit).font(LightType.rowTitle).foregroundStyle(LightColor.ink2)
+                .lightEntrance(shown, delay: 0.2)
         }
         .lineLimit(1)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(h.value) \(h.unit)")
     }
 }
 
 // MARK: - Pace strip
 
-/// Pace over the run, drawn like a Voice Memos waveform: one thin bar per moment, height is pace, pauses are
-/// gaps. A faint rule at the run's average; faint ticks under the strip where paragraphs began. No axes.
+/// Pace over the run, drawn as light: one thin white bar per moment, its height the pace, its brightness how
+/// close it was to an easy speaking pace (~140 wpm), so the stretches where you were on pace glow and the
+/// rushed or dragging ones dim. Pauses are gaps. Paragraph starts are faint `rim` verticals behind the bars;
+/// each filler ("um", "like") is a small white tick under the strip. No axes, no colour.
 struct PaceStrip: View {
     var report: RehearsalReport
     var shown = true
 
+    /// The pace that reads brightest.
+    static let onPace: Double = 140
+
     private var values: [Double] {
         report.strip.isEmpty ? report.paceSeries : report.strip
+    }
+
+    /// 0...1 brightness for a pace: 1 within 10 wpm of on pace, fading out over the next 30.
+    static func glow(_ wpm: Double) -> Double {
+        guard wpm > 0 else { return 0 }
+        let off = max(0, abs(wpm - onPace) - 10)
+        return max(0, 1 - off / 30)
     }
 
     var body: some View {
@@ -169,38 +196,43 @@ struct PaceStrip: View {
         let floor = spoken.isEmpty ? 0 : spoken.sorted()[spoken.count / 10] * 0.7
         let level = { (wpm: Double) -> CGFloat in CGFloat(max(0.12, min(1, (wpm - floor) / max(1, top - floor)))) }
         GeometryReader { g in
-            let w = g.size.width, h = g.size.height - 7
+            let w = g.size.width, h = g.size.height - 10
             let slot = w / CGFloat(max(1, v.count))
             let barW = max(1.5, min(2.5, slot * 0.42))
             ZStack(alignment: .topLeading) {
-                if report.averageWPM > 0 {
-                    Rectangle().fill(HaloColor.hairlineStrong)
-                        .frame(width: w, height: 1)
-                        .offset(y: h - h * level(report.averageWPM))
+                ForEach(Array(paragraphTicks.enumerated()), id: \.offset) { _, t in
+                    Rectangle().fill(LightColor.rim)
+                        .frame(width: 1, height: h)
+                        .offset(x: w * CGFloat(t / max(1, report.duration)))
                 }
                 ForEach(Array(v.enumerated()), id: \.offset) { i, wpm in
                     let x = slot * (CGFloat(i) + 0.5) - barW / 2
                     let bh = wpm <= 0 ? barW : max(barW, h * level(wpm))
+                    let glow = Self.glow(wpm)
                     Capsule()
-                        .fill(wpm <= 0 ? HaloColor.ink3.opacity(0.6) : HaloColor.ink2)
+                        .fill(Color.white.opacity(wpm <= 0 ? 0.14 : 0.26 + 0.74 * glow))
                         .frame(width: barW, height: shown ? bh : barW)
+                        .shadow(color: .white.opacity(0.4 * glow * glow), radius: 2.5)
                         .offset(x: x, y: h - (shown ? bh : barW))
-                        .animation(HaloMotion.ui.delay(HaloMotion.reduceMotion ? 0 : Double(i) / Double(max(1, v.count)) * 0.25),
+                        .animation(HaloMotion.ui.delay(HaloMotion.reduceMotion ? 0 : Double(i) / Double(max(1, v.count)) * 0.3),
                                    value: shown)
                 }
-                ForEach(Array(ticks.enumerated()), id: \.offset) { _, t in
-                    Rectangle().fill(HaloColor.ink3)
-                        .frame(width: 1, height: 4)
-                        .offset(x: w * CGFloat(t / max(1, report.duration)), y: h + 3)
+                ForEach(Array(fillerTicks.enumerated()), id: \.offset) { _, t in
+                    Capsule().fill(Color.white.opacity(0.8))
+                        .frame(width: 1.5, height: 5)
+                        .offset(x: w * CGFloat(t / max(1, report.duration)) - 0.75, y: h + 5)
+                        .opacity(shown ? 1 : 0)
+                        .animation(HaloMotion.ui.delay(HaloMotion.reduceMotion ? 0 : 0.3), value: shown)
                 }
             }
         }
         .accessibilityElement()
         .accessibilityLabel("Pace over time")
-        .accessibilityValue("Average \(Int(report.averageWPM.rounded())) words per minute, \(report.pauses.count) long pauses")
+        .accessibilityValue("Average \(Int(report.averageWPM.rounded())) words per minute, \(report.pauses.count) long pauses, \(report.fillerTotal) fillers")
     }
 
-    private var ticks: [Double] { report.paragraphTimes.filter { $0 > 1 && $0 < report.duration - 1 } }
+    private var paragraphTicks: [Double] { report.paragraphTimes.filter { $0 > 1 && $0 < report.duration - 1 } }
+    private var fillerTicks: [Double] { report.fillerTimes.filter { $0 >= 0 && $0 <= report.duration } }
 }
 
 // MARK: - The number and the sentences
@@ -386,6 +418,12 @@ extension RehearsalReport {
                                 fillers: fillers, take: take, date: Date(timeIntervalSince1970: date))
         r.pauses = Timeline.pauses(samples)
         r.strip = Timeline.strip(samples, duration: duration, pauses: r.pauses)
+        // Spread the fillers through the run, unevenly, the way they happen.
+        let total = fillers.values.reduce(0, +)
+        r.fillerTimes = (0..<total).map { i in
+            let even = (Double(i) + 0.5) / Double(total)
+            return duration * min(0.98, max(0.02, even + 0.05 * sin(Double(i) * 2.7 + 1)))
+        }
         return r
     }
 

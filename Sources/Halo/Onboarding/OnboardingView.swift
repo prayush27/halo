@@ -4,8 +4,9 @@ import Carbon.HIToolbox
 import SwiftUI
 import HaloCore
 
-// Onboarding (DESIGN-v3 "Onboarding"). The onboarding is the interaction: a small window with the notch hanging
-// from its top edge. The notch grows and says "Say: Hello, Halo." Halo asks for the microphone right then (the
+// Onboarding (DESIGN-v4 "Light"; the flow is v3's). The onboarding is the interaction: a small dark window with
+// the notch hanging from its top edge, the camera lens in it, and the light it casts falling down the window
+// (breathing with your voice while Halo listens, blooming when it has heard you). The notch grows and says "Say: Hello, Halo." Halo asks for the microphone right then (the
 // system prompt is the only dialog), listens with the real speech engine, and lights each word as it hears it.
 // Then the notch says "That's it." and hands off to Home. "Skip" lights the words without listening.
 // ⎋ closes at any time; ↩ skips (or, once it's done, opens Home straight away).
@@ -46,7 +47,8 @@ enum OnboardingWindow {
         w.title = "Welcome to Halo"
         w.isMovableByWindowBackground = true
         w.isReleasedWhenClosed = false
-        w.backgroundColor = HaloColor.windowNS
+        w.backgroundColor = NSColor(hex: 0x050506)
+        w.appearance = NSAppearance(named: .darkAqua)
         w.haloSetContent(rootView, size: size)
         w.center()
         return w
@@ -352,17 +354,32 @@ struct OnboardingView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            HaloColor.window.ignoresSafeArea()
+            VoidBackground()
+            SoftStageLight(intensity: lightIntensity, level: listening ? CGFloat(min(1, model.level * 1.6)) : 0,
+                           reach: 230)
+                .animation(.easeOut(duration: 0.6), value: lightIntensity)
             VStack(spacing: 0) {
                 OnboardingNotch(model: model)
                 below
-                    .padding(.top, 22)
+                    .padding(.top, 24)
                     .frame(maxWidth: 400)
                 Spacer(minLength: 0)
             }
             skip
         }
         .frame(width: OnboardingWindow.size.width, height: OnboardingWindow.size.height)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var listening: Bool { model.ear == .listening && model.phase == .say && !model.allLit }
+
+    /// The lens warms as the notch opens, and blooms once it has heard you.
+    private var lightIntensity: CGFloat {
+        switch model.phase {
+        case .closed: 0.6
+        case .say: model.allLit ? 1.35 : 1
+        case .done: 1.35
+        }
     }
 
     /// One plain line under the notch, only when there's something to do about it.
@@ -371,8 +388,8 @@ struct OnboardingView: View {
             if let line {
                 VStack(spacing: 10) {
                     Text(line)
-                        .font(HaloFont.body)
-                        .foregroundStyle(HaloColor.ink2)
+                        .font(LightType.body)
+                        .foregroundStyle(LightColor.ink2)
                         .multilineTextAlignment(.center)
                         .lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -409,7 +426,7 @@ struct OnboardingView: View {
                     .accessibilityHint("Shows the rest without listening, then opens your scripts")
             }
         }
-        .padding(.horizontal, 22).padding(.bottom, 18)
+        .padding(.horizontal, 16).padding(.bottom, 16)
         .opacity(model.phase == .done || model.allLit ? 0 : 1)
         .animation(HaloMotion.ui, value: model.allLit)
     }
@@ -417,8 +434,9 @@ struct OnboardingView: View {
 
 // MARK: - The notch
 
-/// The notch at the top of the window. Closed it's the bare 200×34 replica; it opens just wide enough for its
-/// line. While Halo listens, its lower edge rides your voice by a few points.
+/// The notch at the top of the window, with the camera lens in its top band like the hardware. Closed it's the
+/// bare 200×34 lens notch; it opens just wide enough for its line. While Halo listens, its lower edge rides your
+/// voice by a few points.
 private struct OnboardingNotch: View {
     @ObservedObject var model: OnboardingModel
 
@@ -442,6 +460,13 @@ private struct OnboardingNotch: View {
         let shape = NotchShape(shoulder: NotchMetrics.shoulder, bottomRadius: NotchMetrics.radius(for: size.height))
         ZStack(alignment: .top) {
             shape.fill(HaloColor.glass)
+            // The lens and its LED, right of centre in the top band (as `LensNotch` draws them).
+            HStack(spacing: 6) {
+                CameraLens(diameter: 9)
+                Circle().fill(Color.white.opacity(0.06)).frame(width: 3, height: 3)
+            }
+            .frame(height: Self.band)
+            .offset(x: 14, y: -1)
             ZStack {
                 if model.phase == .say {
                     SayLine(lit: model.lit, dim: isBlocked)
@@ -553,11 +578,11 @@ private struct OnboardingTextButton: ButtonStyle {
         @State private var hover = false
         var body: some View {
             configuration.label
-                .font(prominent ? HaloFont.bodyStrong : HaloFont.body)
-                .foregroundStyle(prominent ? HaloColor.ink : HaloColor.ink2)
+                .font(prominent ? LightType.body.weight(.semibold) : LightType.body)
+                .foregroundStyle(prominent || hover ? LightColor.ink : LightColor.ink2)
                 .padding(.horizontal, 8).padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(hover ? HaloColor.hover : .clear))
+                    .fill(hover ? Color.white.opacity(0.05) : .clear))
                 .opacity(configuration.isPressed ? 0.6 : 1)
                 .contentShape(Rectangle())
                 .onHover { hover = $0 }

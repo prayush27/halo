@@ -137,6 +137,8 @@ struct StoredReport: Codable, Equatable {
     var pauses: [[Double]]
     var strip: [Double]
     var paragraphTimes: [Double]
+    /// Added in v4; absent in older takes.
+    var fillerTimes: [Double]?
 
     init(_ r: RehearsalReport) {
         title = r.title; mode = r.mode; duration = r.duration; wordsSpoken = r.wordsSpoken
@@ -144,7 +146,7 @@ struct StoredReport: Codable, Equatable {
         adherence = r.adherence; reached = r.reached; pointsCovered = r.pointsCovered; pointsSkipped = r.pointsSkipped
         pointsTotal = r.pointsTotal; skippedPoints = r.skippedPoints; take = r.take; date = r.date
         estimatedDuration = r.estimatedDuration; pauses = r.pauses.map { [$0.at, $0.length] }
-        strip = r.strip; paragraphTimes = r.paragraphTimes
+        strip = r.strip; paragraphTimes = r.paragraphTimes; fillerTimes = r.fillerTimes
     }
 
     var report: RehearsalReport {
@@ -155,7 +157,7 @@ struct StoredReport: Codable, Equatable {
         r.pointsTotal = pointsTotal; r.skippedPoints = skippedPoints; r.take = take; r.date = date
         r.estimatedDuration = estimatedDuration
         r.pauses = pauses.compactMap { $0.count == 2 ? .init(at: $0[0], length: $0[1]) : nil }
-        r.strip = strip; r.paragraphTimes = paragraphTimes
+        r.strip = strip; r.paragraphTimes = paragraphTimes; r.fillerTimes = fillerTimes ?? []
         return r
     }
 }

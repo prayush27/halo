@@ -4,7 +4,8 @@ import HaloCore
 
 // The writing surface: an NSTextView (TextKit 1) so we can restyle [stage directions] live, colour the caret
 // and selection, draw the place bar in the margin, and get find, spelling and undo for free.
-// Typeset per DESIGN-v3: SF Pro Text 17 at 1.5 line height, a column of at most 640 pt centred in the window.
+// Typeset per DESIGN-v4: SF Pro Text 17 at 1.5 line height, a ~68-character column centred in the window,
+// v4 ink on the void (the editor is always dark).
 
 // MARK: - Styling
 
@@ -20,26 +21,29 @@ enum ManuscriptStyle {
     static let pointSpacing: CGFloat = 10
     /// Room left of the column for the margin bar / point bullets.
     static let margin: CGFloat = 56
-    /// Top of the header (title + mode toggle) inside the scroll view: well clear of the notch.
-    static let headerTop: CGFloat = 104
-    static let headerHeight: CGFloat = 60
+    /// The column: about 68 characters of SF Pro Text 17 (≈8.4 pt a character).
+    static let measure: CGFloat = 576
+    /// Top of the header (title + mode toggle) inside the scroll view: in the light, clear of the lens.
+    static let headerTop: CGFloat = 96
+    /// 40 pt title (48 tall) + 12 + the mode toggle (16), on the 8 pt grid.
+    static let headerHeight: CGFloat = 80
     /// Gap from the header to the first line of text.
-    static let headerGap: CGFloat = 20
-    /// Scroll room under the last line, so it can clear the footer line.
-    static let bottomRoom: CGFloat = 120
+    static let headerGap: CGFloat = 24
+    /// Scroll room under the last line, so it can rise clear of the glass cluster.
+    static let bottomRoom: CGFloat = 160
 
     static var textTop: CGFloat { headerTop + headerHeight + headerGap }
 
-    // v3 tokens as NSColors.
-    static let ink = HaloColor.inkNS
-    static let ink2 = HaloColor.ink2NS
-    static let ink3 = HaloColor.ink3NS
+    // v4 tokens as NSColors (LightColor: ink #F5F5F2, ink2 56% white, ink3 32% white).
+    static let ink = NSColor(hex: 0xF5F5F2)
+    static let ink2 = NSColor.white.withAlphaComponent(0.56)
+    static let ink3 = NSColor.white.withAlphaComponent(0.32)
     /// Caret: plain ink. (v2's gold caret is gone.)
-    static let caret = HaloColor.inkNS
-    static let selection = HaloColor.selectedNS
+    static let caret = ink
+    static let selection = NSColor.white.withAlphaComponent(0.16)
     /// The live paragraph mark: tally red, because it only exists while live.
     static let live = HaloColor.tallyNS
-    static let bullet = HaloColor.ink3NS
+    static let bullet = ink3
 
     static var bodyFont: NSFont { HaloFont.nsEditor }
     /// Stage directions: same face, quieter ink. Never italic serif.
@@ -160,7 +164,7 @@ final class ManuscriptTextView: NSTextView {
 
     func layoutColumn() {
         let w = bounds.width
-        let column = min(HaloSpace.measure, max(260, w - ManuscriptStyle.margin * 2))
+        let column = min(ManuscriptStyle.measure, max(260, w - ManuscriptStyle.margin * 2))
         let left = max(ManuscriptStyle.margin, floor((w - column) / 2))
         if let tc = textContainer, tc.size.width != column {
             tc.size = NSSize(width: column, height: .greatestFiniteMagnitude)
@@ -397,6 +401,7 @@ struct ManuscriptEditor<Header: View>: NSViewRepresentable {
         scroll.borderType = .noBorder
         scroll.findBarPosition = .aboveContent
         scroll.automaticallyAdjustsContentInsets = false
+        scroll.appearance = NSAppearance(named: .darkAqua)
 
         let tv = ManuscriptTextView(usingTextLayoutManager: false)
         tv.autoresizingMask = [.width]
