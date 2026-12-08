@@ -62,11 +62,14 @@ All of them can be changed in Settings.
 - **Fits your setup.** Notch, external display or external webcam: pick a display and drag the prompter to sit right under your camera.
 
 <p align="center">
-  <img src="docs/media/home.png" width="49%" alt="Home: a copy of the notch previews the selected script above a plain list of scripts">
-  <img src="docs/media/editor.png" width="49%" alt="The script editor">
+  <img src="docs/media/home.png" width="49%" alt="Home: the script library beside a preview of the selected script, under the notch, with Go live, Practice and Edit">
+  <img src="docs/media/editor.png" width="49%" alt="The script editor, with Script and Talking points tabs and stage directions in brackets">
 </p>
 <p align="center">
-  <img src="docs/media/settings.png" width="49%" alt="Settings with a live prompter preview">
+  <img src="docs/media/practice.png" width="98%" alt="Practice playback: the filmed run beside the script, a timeline with pauses and look-aways marked, and the pace in words per minute">
+</p>
+<p align="center">
+  <img src="docs/media/settings.png" width="49%" alt="Settings with a live preview of the smaller two-line prompter">
   <img src="docs/media/report.png" width="49%" alt="Rehearsal report: one number, a pace strip and three sentences">
 </p>
 
